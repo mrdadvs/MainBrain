@@ -25,7 +25,7 @@
     {
       "id": "librarian",
       "name": "Librarian",
-      "description": "Media Librarian for MrDadVs - searches VideoDB footage, transcripts, and clips. Read-only access.",
+      "description": "Media Librarian for MrDadVs - searches VideoDB footage, transcripts, clips, and can run bounded import + characterization workflows.",
       "enabled": true,
       "mode": "agent",
       "instructions_file": "agents/librarian/instructions.md",
@@ -71,11 +71,31 @@
         },
         {
           "mcp_server": "videodb-mcp",
+          "tool_name": "execute_import"
+        },
+        {
+          "mcp_server": "videodb-mcp",
+          "tool_name": "get_import_job"
+        },
+        {
+          "mcp_server": "videodb-mcp",
+          "tool_name": "get_import_manifest"
+        },
+        {
+          "mcp_server": "videodb-mcp",
           "tool_name": "list_processing_jobs"
         },
         {
           "mcp_server": "videodb-mcp",
           "tool_name": "get_processing_job"
+        },
+        {
+          "mcp_server": "videodb-mcp",
+          "tool_name": "create_processing_job"
+        },
+        {
+          "mcp_server": "videodb-mcp",
+          "tool_name": "retry_processing_items"
         }
       ]
     }
@@ -84,19 +104,11 @@
     {
       "id": "videodb-mcp",
       "name": "VideoDB MCP Server",
-      "type": "stdio",
-      "command": "python3",
-      "args": [
-        "/home/node/mcp-server/mcp_server.py"
-      ],
-      "env": {
-        "PYTHONUNBUFFERED": "1",
-        "PYTHONDONTWRITEBYTECODE": "1"
-      },
-      "envfile": "/home/node/mcp-server/.env.mcp",
+      "type": "streamable-http",
+      "url": "http://videodb-mcp:9001/mcp",
       "auto_start": true,
       "restart_on_failure": true,
-      "description": "Read-only VideoDB access with search_transcripts, list_videos, clips, jobs"
+      "description": "VideoDB MCP server with import, processing, and search tools"
     }
   ],
   "discord": {

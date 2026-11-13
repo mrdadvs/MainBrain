@@ -1,0 +1,290 @@
+"""
+Persistent asynchronous import jobs.
+
+Implements small in-process background import execution with PostgreSQL-backed
+state so MCP requests can return quickly while copy/verify runs in background.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from pathlib import Path
+from threading import Event
+from typing import Optional
+
+from sqlalchemy import and_, select
+
+from db import SessionLocal
+from models import ImportJob
+from removable_media_discovery import RemovableDevice, RemovableMediaDiscovery
+from safe_media_import import ImportManifest, SafeMediaImporter
+from job_tracking import create_processing_job
+
+
+logger = logging.getLogger(__name__)
+
+ACTIVE_IMPORT_STATUSES = {"pending", "running"}
+
+
+def _detach_import_job(db, job: ImportJob) -> ImportJob:
+    db.expunge(job)
+    return job
+
+
+def _find_source_device(source_id: str) -> RemovableDevice:
+    discovery = RemovableMediaDiscovery()
+    devices = discovery.discover()
+    device = next((d for d in devices if d.device_id == source_id), None)
+    if not device:
+        raise ValueError(f"Source device '{source_id}' is not currently available")
+    return device
+
+
+def _sync_job_counts(job: ImportJob, manifest: ImportManifest) -> None:
+    job.total_files = manifest.total_files
+    job.total_bytes = manifest.total_bytes
+    job.completed_files = manifest.files_completed
+    job.failed_files = manifest.files_failed
+    job.duplicate_files = manifest.duplicates_skipped
+
+
+def create_import_job(
+    source_id: str,
+    project_id: Optional[str] = None,
+    queue_characterization: bool = True,
+    processing_options: Optional[dict] = None,
+) -> ImportJob:
+    """Create an asynchronous import job and persist its initial manifest."""
+    importer = SafeMediaImporter()
+    manifest = importer.preview_import(source_id=source_id, project_id=project_id)
+    importer._save_manifest(manifest)
+
+    with SessionLocal() as db:
+        existing = db.scalar(
+            select(ImportJob).where(
+                and_(
+                    ImportJob.source_device_id == source_id,
+                    ImportJob.status.in_(ACTIVE_IMPORT_STATUSES),
+                )
+            )
+        )
+        if existing:
+            raise ValueError(
+                f"An active import job already exists for source '{source_id}' (job #{existing.id})"
+            )
+
+        options: dict = {}
+        if processing_options:
+            options["processing_options"] = processing_options
+
+        job = ImportJob(
+            import_id=manifest.import_id,
+            source_device_id=manifest.source_device_id,
+            source_mount_point=manifest.source_mount_point,
+            project_id=manifest.project_id,
+            status="pending",
+            queue_characterization=queue_characterization,
+            options=options or None,
+        )
+        _sync_job_counts(job, manifest)
+        db.add(job)
+        db.commit()
+        db.refresh(job)
+        return _detach_import_job(db, job)
+
+
+def get_import_job(
+    job_id: Optional[int] = None,
+    import_id: Optional[str] = None,
+) -> Optional[ImportJob]:
+    """Get an import job by numeric ID or import UUID."""
+    if job_id is None and not import_id:
+        raise ValueError("Either job_id or import_id is required")
+
+    with SessionLocal() as db:
+        query = select(ImportJob)
+        if job_id is not None:
+            query = query.where(ImportJob.id == job_id)
+        else:
+            query = query.where(ImportJob.import_id == import_id)
+        job = db.scalar(query)
+        if not job:
+            return None
+        return _detach_import_job(db, job)
+
+
+def get_import_manifest(import_id: str) -> ImportManifest:
+    """Load a persisted import manifest."""
+    manifest = SafeMediaImporter.load_manifest(import_id)
+    if not manifest:
+        raise ValueError(f"Import manifest not found: {import_id}")
+    return manifest
+
+
+def recover_interrupted_import_jobs() -> int:
+    """Requeue jobs left in running state after restart."""
+    with SessionLocal() as db:
+        running_jobs = db.scalars(
+            select(ImportJob).where(ImportJob.status == "running")
+        ).all()
+        for job in running_jobs:
+            job.status = "pending"
+            job.last_error = "Recovered after service restart"
+        db.commit()
+        return len(running_jobs)
+
+
+def _claim_next_pending_job() -> Optional[int]:
+    with SessionLocal() as db:
+        job = db.execute(
+            select(ImportJob)
+            .where(ImportJob.status == "pending")
+            .order_by(ImportJob.created_at)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+        ).scalar_one_or_none()
+
+        if not job:
+            return None
+
+        job.status = "running"
+        if not job.started_at:
+            job.started_at = datetime.utcnow()
+        db.commit()
+        return job.id
+
+
+def _persist_manifest_progress(
+    *,
+    import_job_id: int,
+    manifest: ImportManifest,
+    status: Optional[str] = None,
+    last_error: Optional[str] = None,
+    processing_job_id: Optional[int] = None,
+) -> None:
+    with SessionLocal() as db:
+        job = db.get(ImportJob, import_job_id)
+        if not job:
+            raise ValueError(f"Import job not found: {import_job_id}")
+
+        _sync_job_counts(job, manifest)
+        if status:
+            job.status = status
+            if status in {"completed", "completed_with_errors", "failed", "cancelled"}:
+                job.finished_at = datetime.utcnow()
+        if last_error is not None:
+            job.last_error = last_error
+        if processing_job_id is not None:
+            job.processing_job_id = processing_job_id
+        db.commit()
+
+
+def _mark_import_job_failed(import_job_id: int, error_message: str) -> None:
+    with SessionLocal() as db:
+        job = db.get(ImportJob, import_job_id)
+        if not job:
+            raise ValueError(f"Import job not found: {import_job_id}")
+        job.status = "failed"
+        job.last_error = error_message
+        job.finished_at = datetime.utcnow()
+        db.commit()
+
+
+def process_import_job(import_job_id: int) -> None:
+    """Run one import job to completion (or terminal failure)."""
+    with SessionLocal() as db:
+        job = db.get(ImportJob, import_job_id)
+        if not job:
+            raise ValueError(f"Import job not found: {import_job_id}")
+        import_id = job.import_id
+        source_device_id = job.source_device_id
+        queue_characterization = bool(job.queue_characterization)
+        processing_options = (job.options or {}).get("processing_options") or {}
+
+    manifest = SafeMediaImporter.load_manifest(import_id)
+    if not manifest:
+        raise ValueError(f"Import manifest not found for job #{import_job_id}: {import_id}")
+
+    importer = SafeMediaImporter()
+    source_device = _find_source_device(source_device_id)
+
+    for record in manifest.files:
+        dest_path = Path(record.dest_path)
+        if record.status == "completed" and record.verified and dest_path.exists():
+            continue
+
+        record.original_path = str(Path(source_device.mount_point) / record.relative_path)
+        record.status = "pending"
+        record.error = None
+        importer._copy_file_safe(record, source_device.mount_point)
+        importer._save_manifest(manifest)
+        _persist_manifest_progress(import_job_id=import_job_id, manifest=manifest, status="running")
+
+    final_status = "completed"
+    if manifest.files_failed:
+        final_status = "failed" if manifest.files_completed == 0 else "completed_with_errors"
+
+    processing_job_id: Optional[int] = None
+    final_error: Optional[str] = None
+    if queue_characterization and manifest.files_completed > 0:
+        try:
+            processing_job = create_processing_job(
+                manifest.import_id,
+                options=processing_options or None,
+            )
+            processing_job_id = processing_job.id
+        except ValueError as exc:
+            final_error = str(exc)
+            if final_status == "completed":
+                final_status = "completed_with_errors"
+
+    importer._save_manifest(manifest)
+    _persist_manifest_progress(
+        import_job_id=import_job_id,
+        manifest=manifest,
+        status=final_status,
+        last_error=final_error,
+        processing_job_id=processing_job_id,
+    )
+
+
+def run_import_worker_once() -> Optional[int]:
+    """Claim and process one import job if available."""
+    job_id = _claim_next_pending_job()
+    if job_id is None:
+        return None
+
+    try:
+        process_import_job(job_id)
+    except Exception as exc:
+        logger.exception("Import job %s failed", job_id)
+        try:
+            job = get_import_job(job_id=job_id)
+            if not job:
+                return job_id
+            manifest = SafeMediaImporter.load_manifest(job.import_id)
+            if manifest:
+                _persist_manifest_progress(
+                    import_job_id=job_id,
+                    manifest=manifest,
+                    status="failed",
+                    last_error=str(exc),
+                )
+            else:
+                _mark_import_job_failed(job_id, str(exc))
+        except Exception:
+            logger.exception("Failed to persist terminal failure for import job %s", job_id)
+    return job_id
+
+
+def run_import_worker_loop(stop_event: Event, poll_interval_seconds: float = 2.0) -> None:
+    """Run import worker loop until stop_event is set."""
+    while not stop_event.is_set():
+        try:
+            processed = run_import_worker_once()
+            if processed is None:
+                stop_event.wait(poll_interval_seconds)
+        except Exception:
+            logger.exception("Import worker loop error")
+            stop_event.wait(poll_interval_seconds)

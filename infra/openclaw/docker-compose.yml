@@ -142,6 +142,27 @@ services:
     env_file:
       - path: .env.videodb_mcp
         required: true
+    environment:
+      MB_REMOVABLE_MEDIA_ROOTS: "/media/:/run/media/:/mnt/gopro:/mnt/usb:/mnt/sd"
+      MB_ENABLE_LEGACY_SCAN: "0"
+    volumes:
+      - type: bind
+        source: /mnt/nas
+        target: /mnt/nas
+        bind:
+          propagation: rslave
+      - type: bind
+        source: /media
+        target: /media
+        bind:
+          propagation: rslave
+        read_only: true
+      - type: bind
+        source: /run/media
+        target: /run/media
+        bind:
+          propagation: rslave
+        read_only: true
     networks:
       - openclaw-network
       - postgres-shared

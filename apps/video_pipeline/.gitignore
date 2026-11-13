@@ -1,0 +1,21 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python caches and virtualenvs
+__pycache__/
+.pytest_cache/
+.venv/
+*.pyc
+
+# Local runtime state
+*.log
+*.tmp
+tmp/
+temp/
+
+# Generated outputs
+test-results/
+htmlcov/
+coverage.xml

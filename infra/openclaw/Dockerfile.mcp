@@ -1,0 +1,68 @@
+# Dockerfile for VideoDB MCP Server
+# 
+# Purpose: Containerized read-only Streamable HTTP MCP server for MainBrain VideoDB
+# Base: Python 3.12 slim (pinned tag, not digest for compatibility)
+# Network: Shared OpenClaw network (private, not published)
+# Database: Read-only access to PostgreSQL on host via videodb_reader role
+# Transport: Official MCP Streamable HTTP
+#
+
+FROM python:3.12.8-slim
+
+LABEL org.opencontainers.image.title="MainBrain VideoDB MCP Server"
+LABEL org.opencontainers.image.version="2.0"
+LABEL org.opencontainers.image.description="HTTP-based read-only MCP server for VideoDB queries and transcript search"
+LABEL org.opencontainers.image.vendor="MrDadVs"
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ffmpeg \
+    postgresql-client \
+    util-linux \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create non-root user
+RUN groupadd -g 1000 videodb && useradd -u 1000 -g 1000 -m -s /sbin/nologin videodb
+
+# Set working directory
+WORKDIR /app
+
+# Copy requirements
+COPY apps/video_pipeline/requirements.txt /tmp/requirements.txt
+
+# Install Python dependencies
+RUN pip install --no-cache-dir \
+    --index-url https://pypi.org/simple/ \
+    -r /tmp/requirements.txt
+
+# Copy application code (all necessary modules for MCP tools)
+COPY apps/video_pipeline/mcp_server_http.py /app/mcp_server_http.py
+COPY apps/video_pipeline/mcp_server.py /app/mcp_server.py
+COPY apps/video_pipeline/db.py /app/db.py
+COPY apps/video_pipeline/models.py /app/models.py
+COPY apps/video_pipeline/removable_media_discovery.py /app/removable_media_discovery.py
+COPY apps/video_pipeline/job_tracking.py /app/job_tracking.py
+COPY apps/video_pipeline/safe_media_import.py /app/safe_media_import.py
+COPY apps/video_pipeline/import_jobs.py /app/import_jobs.py
+COPY apps/video_pipeline/background_workers.py /app/background_workers.py
+COPY apps/video_pipeline/worker.py /app/worker.py
+COPY apps/video_pipeline/pipeline.py /app/pipeline.py
+COPY apps/video_pipeline/util_ffmpeg.py /app/util_ffmpeg.py
+COPY apps/video_pipeline/transcribe.py /app/transcribe.py
+COPY apps/video_pipeline/scenes.py /app/scenes.py
+
+# Set ownership and permissions (read-only)
+RUN chown -R videodb:videodb /app && chmod -R 550 /app
+
+# Switch to non-root user
+USER videodb
+
+# Health check: verify HTTP server is responding and database is accessible
+HEALTHCHECK --interval=30s --timeout=5s --retries=5 --start-period=10s \
+    CMD python3 -c "import sys, requests; r = requests.get('http://localhost:9001/health'); sys.exit(0 if r.status_code == 200 else 1)" || exit 1
+
+# Expose MCP HTTP port (private, not published to host)
+EXPOSE 9001
+
+# Start Streamable HTTP MCP server
+ENTRYPOINT ["python3", "mcp_server_http.py"]

@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "mainbrain-videodb": {
+      "command": "python3",
+      "args": [
+        "/home/mdv/mainbrain/apps/video_pipeline/mcp_server.py"
+      ],
+      "description": "Read-only MCP server for MainBrain VideoDB",
+      "disabled": false,
+      "alwaysAllow": []
+    }
+  }
+}

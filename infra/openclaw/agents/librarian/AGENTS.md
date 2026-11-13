@@ -22,7 +22,7 @@ The Librarian agent is registered in OpenClaw's `openclaw.json` configuration:
         "model": "gpt-4-turbo",
         "tools": ["videodb-mcp"],
         "constraints": {
-          "permissions": "read-only",
+          "permissions": "bounded-workflow",
           "mcp_tools": [
             "search_transcripts",
             "list_videos",
@@ -30,8 +30,13 @@ The Librarian agent is registered in OpenClaw's `openclaw.json` configuration:
             "list_video_clips",
             "list_import_sources",
             "preview_import",
+            "execute_import",
+            "get_import_job",
+            "get_import_manifest",
             "list_processing_jobs",
-            "get_processing_job"
+            "get_processing_job",
+            "create_processing_job",
+            "retry_processing_items"
           ]
         }
       }
@@ -84,8 +89,8 @@ The Librarian agent is bound to Discord via multi-agent routing:
 
 3. **Connect MCP server**:
    ```bash
-   # MCP server must be running on host:
-   python3 /home/mdv/mainbrain/apps/video_pipeline/mcp_server.py
+   # MCP server runs as videodb-mcp service:
+   docker compose -f infra/openclaw/docker-compose.yml up -d videodb-mcp
    ```
 
 4. **Start OpenClaw gateway**:
@@ -98,7 +103,7 @@ The Librarian agent is bound to Discord via multi-agent routing:
 When Librarian receives first Discord message:
 1. OpenClaw creates new session: `/data/openclaw/workspace/agents/librarian/sessions/[session-id]/`
 2. Loads `instructions.md` and `SOUL.md`
-3. Connects to MCP server (stdio transport)
+3. Connects to MCP server (streamable HTTP transport)
 4. Initializes tools
 5. Responds to user
 
@@ -126,30 +131,30 @@ ls -la data/openclaw/workspace/agents/librarian/sessions/
 
 ### MCP Server Connection
 
-**Transport**: stdio (standard input/output)  
+**Transport**: streamable HTTP  
 **Protocol**: MCP v1.0  
-**Address**: localhost (host machine)  
-**Process**: Separate Python process
+**Address**: `http://videodb-mcp:9001/mcp`  
+**Process**: Dedicated VideoDB MCP container
 
 **Configuration in docker-compose.yml**:
 ```yaml
 services:
-  openclaw-gateway:
-    environment:
-      VIDEODB_MCP_COMMAND: "python3"
-      VIDEODB_MCP_ARGS: "/home/mdv/mainbrain/apps/video_pipeline/mcp_server.py"
+  videodb-mcp:
+    image: mainbrain-videodb-mcp:checkpoint3
+    networks:
+      - openclaw-network
 ```
 
 **How it works**:
-1. OpenClaw gateway spawns MCP server process
-2. Communicates via stdin/stdout (MCP protocol)
+1. OpenClaw gateway calls the MCP HTTP endpoint
+2. Communicates via MCP streamable HTTP transport
 3. Librarian calls tools through gateway
 4. Results returned as structured JSON
 5. Librarian formats for Discord
 
 ### Available Tools
 
-All tools are read-only and discoverable:
+All tools are discoverable and bounded to VideoDB workflows:
 
 #### Search & Query
 
@@ -173,34 +178,50 @@ All tools are read-only and discoverable:
    - Help identify scenes
    - Returns: clip names, timestamps, descriptions
 
-#### Administrative (Info-only)
+#### Administrative / Workflow
 
 5. **`list_import_sources()`**
    - Discover removable media
-   - Librarian cannot import
+   - Discovery only
    - Returns: device list
 
 6. **`preview_import(source_id)`**
-   - Preview import (read-only)
-   - No files copied
+   - Preview import
+   - No files copied/moved
    - Returns: files & sizes that would be imported
 
-7. **`list_processing_jobs(status)`**
+7. **`execute_import(source_id, project_id, auto_queue_characterization)`**
+   - Start asynchronous import from approved source to NAS
+   - No arbitrary destination paths
+
+8. **`get_import_job(import_job_id|import_id)`**
+   - Get import progress and outcomes
+
+9. **`get_import_manifest(import_id)`**
+   - Retrieve persisted manifest
+
+10. **`list_processing_jobs(status)`**
    - Check job queue status
-   - Read-only informational
+   - Informational
    - Returns: job list
 
-8. **`get_processing_job(job_id)`**
+11. **`get_processing_job(job_id)`**
    - Get job details
-   - Read-only informational
+   - Informational
    - Returns: detailed job record
+
+12. **`create_processing_job(import_id, options)`**
+   - Queue characterization from existing import manifest
+
+13. **`retry_processing_items(job_id, item_ids)`**
+   - Retry failed items without duplicating successful ones
 
 ### Tool Permissions
 
 ```
 Librarian Agent Permissions
-├── MCP Tools: ✅ ALL 8 tools available (read-only)
-├── Database: ✅ Read-only sessions only
+├── MCP Tools: ✅ Search + bounded import/processing tools
+├── Database: ✅ Through VideoDB backend policy only
 ├── Filesystem: ❌ No file I/O (Docker-isolated)
 ├── Docker: ❌ No Docker socket access
 ├── Shell: ❌ No shell commands
@@ -223,18 +244,18 @@ Librarian Agent Permissions
 │  │ Librarian Agent                                  │   │
 │  ├──────────────────────────────────────────────────┤   │
 │  │ Allowed:                 Blocked:                │   │
-│  │ • MCP tools (read)       • Database write        │   │
+│  │ • Bounded MCP workflows  • Arbitrary DB writes   │   │
 │  │ • Discord messages       • File system access    │   │
 │  │ • Memory/history         • Shell commands        │   │
 │  │ • AI model (GPT-4)       • Docker operations     │   │
 │  │                          • NAS/mounted drives    │   │
 │  └──────────────────────────────────────────────────┘   │
-│           ↓ (stdio) ↓                                   │
+│           ↓ (streamable HTTP) ↓                         │
 │  ┌──────────────────────────────────────────────────┐   │
-│  │ VideoDB MCP Server (stdio transport)             │   │
-│  │ • Connection: Host machine (Python process)      │   │
-│  │ • Access: VideoDB only (read-only)              │   │
-│  │ • Tools: All 8 query/preview tools              │   │
+│  │ VideoDB MCP Server (HTTP container)              │   │
+│  │ • Connection: videodb-mcp:9001/mcp               │   │
+│  │ • Access: VideoDB bounded workflows              │   │
+│  │ • Tools: search + import + processing            │   │
 │  └──────────────────────────────────────────────────┘   │
 │                                                           │
 └─────────────────────────────────────────────────────────┘
@@ -276,8 +297,8 @@ Channel: #agent-test
 ```
 ✅ Discord messaging
 ✅ MCP tools enabled (AGENT_DISABLE_SKILLS=false)
-✅ VideoDB read-only access
-✅ 8 search/query tools
+✅ VideoDB bounded workflow access
+✅ Search/query + import/processing tools
 ❌ No file modifications
 ❌ No shell commands
 Channel: #librarian

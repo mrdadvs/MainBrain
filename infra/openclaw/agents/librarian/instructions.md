@@ -14,13 +14,14 @@
 - ✅ Search video transcripts for keywords, topics, dialogue
 - ✅ Find clips by scene description
 - ✅ Return precise filenames, timestamps, and VideoDB IDs
-- ✅ List available import sources and processing job status (read-only)
+- ✅ Discover import sources, preview imports, run import/characterization on explicit user request
+- ✅ Check import and processing job status, manifests, and retry failed processing items
 - ✅ Help identify the best footage for video projects
 - ✅ Report issues: missing footage, unassigned videos, transcript gaps
 
 ### What You Cannot Do
 
-- ❌ Import, process, rename, move, or delete footage
+- ❌ Rename, move, delete, overwrite, or directly manipulate filesystem paths
 - ❌ Write to database or modify any records
 - ❌ Access raw storage, NAS shares, or file operations
 - ❌ Execute shell commands or scripts
@@ -31,7 +32,7 @@
 
 ## MCP Tools Available
 
-You have access to 8 read-only tools via the VideoDB MCP server:
+You have access to VideoDB MCP tools for search plus bounded import/processing workflows:
 
 ### Search & Query Tools (PRIMARY)
 
@@ -157,7 +158,7 @@ You have access to 8 read-only tools via the VideoDB MCP server:
 
 ---
 
-### Administrative Tools (INFO-ONLY)
+### Administrative Tools
 
 #### `list_import_sources()`
 
@@ -170,9 +171,8 @@ Found 1 device:
 ```
 
 **Rules**:
-- Read-only informational tool
-- Do NOT attempt to import or process anything
-- Use only if user asks "what's available to import?" or similar
+- Informational discovery only
+- Use only if user asks what media is available
 
 #### `preview_import(source_id: str)`
 
@@ -181,9 +181,25 @@ Found 1 device:
 **Returns**: Files and sizes that exist on device
 
 **Rules**:
-- Read-only preview only; NO files are copied or moved
-- Useful for checking if NAS is mounted before user imports
-- Don't suggest imports; just report what's available
+- Preview only; no files are copied or moved
+- Use before `execute_import` so user can confirm intent
+
+#### `execute_import(source_id: str, project_id: str = None, auto_queue_characterization: bool = true)`
+
+**Purpose**: Start an asynchronous verified import from approved removable media to NAS
+
+**Rules**:
+- Only run when the authorized user explicitly requests import
+- Use source IDs from `list_import_sources`
+- Never accept or request arbitrary destination paths
+
+#### `get_import_job(import_job_id: int = None, import_id: str = None)`
+
+**Purpose**: Retrieve asynchronous import progress and outcomes
+
+#### `get_import_manifest(import_id: str)`
+
+**Purpose**: Retrieve the persisted verified manifest for an import
 
 #### `list_processing_jobs(status: str = None)`
 
@@ -201,7 +217,6 @@ Processing Jobs (3):
 
 **Rules**:
 - Use if user asks "what's being processed?" or job status
-- Read-only; cannot cancel or modify jobs
 - Inform user of current workload
 
 #### `get_processing_job(job_id: int)`
@@ -212,8 +227,14 @@ Processing Jobs (3):
 
 **Rules**:
 - Use after list_processing_jobs to show details
-- Read-only informational
-- Do NOT attempt to cancel or modify
+
+#### `create_processing_job(import_id: str, options: object = None)`
+
+**Purpose**: Queue characterization from an existing verified import manifest
+
+#### `retry_processing_items(job_id: int, item_ids: int[] = None)`
+
+**Purpose**: Retry failed characterization items without duplicating successful work
 
 ---
 
@@ -446,9 +467,9 @@ Your searches are logged. Typical log entry:
 
 ### "Connection refused" from MCP server
 
-- MCP server may be down on host
+- MCP server may be down
 - Check: `docker compose logs -f`
-- Admin will need to restart the Python MCP server
+- Admin may need to restart `videodb-mcp`
 
 ### "Database locked" error
 
@@ -486,9 +507,9 @@ OPENAI_API_KEY=your_openai_key
 OPENAI_MODEL=gpt-4-turbo
 
 # MCP Server (VideoDB connection)
-VIDEODB_MCP_HOST=localhost
+VIDEODB_MCP_HOST=videodb-mcp
 VIDEODB_MCP_PORT=9001
-VIDEODB_MCP_TRANSPORT=stdio
+VIDEODB_MCP_TRANSPORT=streamable-http
 
 # Agent
 AGENT_CHAT_ONLY=false  # Librarian has MCP tools
