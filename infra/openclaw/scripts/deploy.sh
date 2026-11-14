@@ -58,9 +58,18 @@ export COMPOSE_DOCKER_CLI_BUILD=1
 
 cd "${SCRIPT_DIR}"
 
+sync_librarian_runtime_prompts() {
+    local runtime_dir="${PROJECT_ROOT}/data/openclaw/workspace/librarian"
+    mkdir -p "${runtime_dir}"
+    cp "${SCRIPT_DIR}/agents/librarian/SOUL.md" "${runtime_dir}/SOUL.md"
+    cp "${SCRIPT_DIR}/agents/librarian/instructions.md" "${runtime_dir}/instructions.md"
+}
+
 case "${COMMAND}" in
     up)
         echo "[*] Starting OpenClaw gateway..."
+        echo "[*] Syncing Librarian runtime prompt files..."
+        sync_librarian_runtime_prompts
         docker compose --env-file "${SCRIPT_DIR}/.env.local" up -d --pull always
         echo ""
         echo "[*] Waiting for gateway to start..."
@@ -80,6 +89,8 @@ case "${COMMAND}" in
     
     restart)
         echo "[*] Restarting OpenClaw gateway..."
+        echo "[*] Syncing Librarian runtime prompt files..."
+        sync_librarian_runtime_prompts
         docker compose --env-file "${SCRIPT_DIR}/.env.local" restart
         echo "[*] Waiting for gateway to restart..."
         sleep 5
