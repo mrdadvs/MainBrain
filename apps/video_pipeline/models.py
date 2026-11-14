@@ -25,6 +25,9 @@ class Video(Base):
     has_transcript: Mapped[bool] = mapped_column(Boolean, default=lambda: False)
     has_scenes: Mapped[bool] = mapped_column(Boolean, default=lambda: False)
     has_thumbs: Mapped[bool] = mapped_column(Boolean, default=lambda: False)
+    thumbnail_path: Mapped[str | None] = mapped_column(String, nullable=True)
+    proxy_ready: Mapped[bool] = mapped_column(Boolean, default=lambda: False)
+    proxy_path: Mapped[str | None] = mapped_column(String, nullable=True)
     project_title: Mapped[str | None] = mapped_column(String, nullable=True)
     
     # Audio detection and transcription status
@@ -50,6 +53,8 @@ class Video(Base):
             kwargs['has_scenes'] = False
         if 'has_thumbs' not in kwargs:
             kwargs['has_thumbs'] = False
+        if 'proxy_ready' not in kwargs:
+            kwargs['proxy_ready'] = False
         if 'transcript_reason' not in kwargs:
             kwargs['transcript_reason'] = "pending"
         if 'review_status' not in kwargs:

@@ -1,11 +1,20 @@
 import logging
 import os
+import shutil
+import tempfile
 from pathlib import Path
 from dotenv import load_dotenv
 from sqlalchemy import select
 from db import SessionLocal
 from models import Video, Clip, TranscriptSegment, TranscriptWord
-from util_ffmpeg import sha256_file, ffprobe, parse_created_time, extract_wav, frame_jpg, has_audio_stream
+from util_ffmpeg import (
+    sha256_file,
+    ffprobe,
+    parse_created_time,
+    extract_wav,
+    frame_jpg,
+    build_lightweight_proxy,
+)
 from transcribe import transcribe_words
 from scenes import detect_scene_cuts, build_scenes
 
@@ -37,9 +46,11 @@ def _resolve_writable_work_dir(preferred: str | None, fallback: str = "/tmp/main
 
 INBOX = os.getenv("MB_INBOX", "/mnt/nas/media/raw_media")
 OUT_THUMBS = os.getenv("MB_OUT_THUMBS", "/mnt/nas/media/derived/thumbs")
+OUT_PROXIES = os.getenv("MB_OUT_PROXIES", "/mnt/nas/media/derived/proxies")
 WORK = _resolve_writable_work_dir(os.getenv("MB_WORK"))
 WHISPER_MODEL = os.getenv("MB_WHISPER_MODEL", "small")
 SCENE_THRESHOLD = float(os.getenv("MB_SCENE_THRESHOLD", "0.35"))
+LOCAL_STAGING_BUFFER_BYTES = 1 * 1024 * 1024 * 1024
 
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".m4v"}
 logger = logging.getLogger(__name__)
@@ -47,10 +58,36 @@ logger = logging.getLogger(__name__)
 def is_video(path: str) -> bool:
     return os.path.splitext(path)[1].lower() in VIDEO_EXTS
 
-def ingest_video(path: str) -> Video:
-    st = os.stat(path)
-    sha = sha256_file(path)
-    meta = ffprobe(path)
+
+def proxy_path_for_video(video_id: int) -> str:
+    return str(Path(OUT_PROXIES) / f"{video_id}.mp4")
+
+
+def _ensure_local_staging_capacity(source_path: str):
+    source_size = os.path.getsize(source_path)
+    # Headroom for local copy + intermediate WAV/proxy writes.
+    required = source_size + max(source_size // 2, LOCAL_STAGING_BUFFER_BYTES)
+    free = shutil.disk_usage(WORK).free
+    if free < required:
+        raise RuntimeError(
+            f"Insufficient local staging space in {WORK}: "
+            f"need {required / (1024 ** 3):.2f} GB, have {free / (1024 ** 3):.2f} GB"
+        )
+
+
+def _stage_video_locally(source_path: str, staging_dir: str) -> str:
+    _ensure_local_staging_capacity(source_path)
+    suffix = Path(source_path).suffix.lower() or ".mp4"
+    staged = Path(staging_dir) / f"source{suffix}"
+    shutil.copy2(source_path, staged)
+    return str(staged)
+
+
+def ingest_video(path: str, metadata_path: str | None = None) -> Video:
+    inspect_path = metadata_path or path
+    st = os.stat(inspect_path)
+    sha = sha256_file(inspect_path)
+    meta = ffprobe(inspect_path)
 
     vstreams = [s for s in meta.get("streams", []) if s.get("codec_type") == "video"]
     v0 = vstreams[0] if vstreams else {}
@@ -74,7 +111,6 @@ def ingest_video(path: str) -> Video:
 
     created_time = parse_created_time(meta)
     
-    # Check for audio stream
     audio_streams = [s for s in meta.get("streams", []) if s.get("codec_type") == "audio"]
     has_audio = len(audio_streams) > 0
 
@@ -99,7 +135,7 @@ def ingest_video(path: str) -> Video:
         db.refresh(v)
         return v
 
-def run_transcription(video: Video):
+def run_transcription(video: Video, source_path: str | None = None, staging_dir: str | None = None):
     """
     Transcribe video audio using Whisper.
     
@@ -119,9 +155,11 @@ def run_transcription(video: Video):
         return
     
     # Video has audio stream - attempt extraction and transcription
-    wav_path = os.path.join(WORK, f"{video.sha256}.wav")
+    source = source_path or video.path
+    work_dir = staging_dir or WORK
+    wav_path = os.path.join(work_dir, f"{video.sha256}.wav")
     try:
-        extract_wav(video.path, wav_path)
+        extract_wav(source, wav_path)
         segs, words = transcribe_words(wav_path, model_name=WHISPER_MODEL)
 
         with SessionLocal() as db:
@@ -143,12 +181,19 @@ def run_transcription(video: Video):
             v.transcript_reason = "extraction_failed"
             db.commit()
         raise  # Re-raise so worker marks job item as failed
+    finally:
+        try:
+            if os.path.exists(wav_path):
+                os.remove(wav_path)
+        except OSError:
+            logger.warning("Failed to remove temporary WAV: %s", wav_path)
 
-def run_scenes(video: Video):
+def run_scenes(video: Video, source_path: str | None = None):
     if not video.duration_s:
         return
 
-    cuts = detect_scene_cuts(video.path, threshold=SCENE_THRESHOLD)
+    source = source_path or video.path
+    cuts = detect_scene_cuts(source, threshold=SCENE_THRESHOLD)
     scenes = build_scenes(video.duration_s, cuts, min_len=1.5)
 
     with SessionLocal() as db:
@@ -165,26 +210,55 @@ def run_scenes(video: Video):
         v.has_scenes = True
         db.commit()
 
-def run_thumbs(video: Video):
+def run_thumbs(video: Video, source_path: str | None = None):
+    source = source_path or video.path
     poster = os.path.join(OUT_THUMBS, video.sha256, "poster.jpg")
-    frame_jpg(video.path, poster, t_s=0.0)
+    frame_jpg(source, poster, t_s=0.0)
 
     with SessionLocal() as db:
         clips = db.scalars(select(Clip).where(Clip.video_id == video.id)).all()
         for c in clips:
             mid = (c.start_s + c.end_s) / 2.0
             out = os.path.join(OUT_THUMBS, video.sha256, f"clip_{c.id}.jpg")
-            frame_jpg(video.path, out, t_s=mid)
+            frame_jpg(source, out, t_s=mid)
             c.thumb_path = out
         v = db.get(Video, video.id)
         v.has_thumbs = True
+        v.thumbnail_path = poster
         db.commit()
 
+def run_proxy(video: Video, source_path: str | None = None):
+    proxy_path = proxy_path_for_video(video.id)
+    source = source_path or video.path
+    build_lightweight_proxy(source, proxy_path)
+    with SessionLocal() as db:
+        v = db.get(Video, video.id)
+        v.proxy_ready = True
+        v.proxy_path = proxy_path
+        db.commit()
+
+
+def generate_proxy_only(video: Video):
+    staging_dir = tempfile.mkdtemp(prefix="video-stage-", dir=WORK)
+    try:
+        staged_source = _stage_video_locally(video.path, staging_dir)
+        run_proxy(video, source_path=staged_source)
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+
+
 def process_one(path: str, move_to: str | None = None):
-    video = ingest_video(path)
-    run_transcription(video)
-    run_scenes(video)
-    run_thumbs(video)
+    staging_dir = tempfile.mkdtemp(prefix="video-stage-", dir=WORK)
+    staged_source = None
+    try:
+        staged_source = _stage_video_locally(path, staging_dir)
+        video = ingest_video(path, metadata_path=staged_source)
+        run_transcription(video, source_path=staged_source, staging_dir=staging_dir)
+        run_scenes(video, source_path=staged_source)
+        run_thumbs(video, source_path=staged_source)
+        run_proxy(video, source_path=staged_source)
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
 
     if move_to:
         logger.warning("move_to is ignored to preserve original camera media: %s", path)

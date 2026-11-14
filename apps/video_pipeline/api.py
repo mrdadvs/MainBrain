@@ -34,8 +34,8 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, futu
 APP_DIR = Path(__file__).resolve().parent
 THUMB_DIR = Path("/mnt/nas/media/derived/hit_thumbs")
 POSTER_DIR = Path("/mnt/nas/media/derived/thumbs")
-PROXY_DIR = Path("/mnt/nas/media/derived/proxies")
 VRBE_WEB_DIR = APP_DIR / "vrbe_web"
+DERIVED_CACHE_HEADERS = {"Cache-Control": "public, max-age=31536000, immutable"}
 
 app = FastAPI(title="VideoDB API", version="0.1.0")
 
@@ -116,48 +116,17 @@ def get_db() -> Session:
 
 
 def _thumb_url(sha256: str | None, start_s: float | None) -> str | None:
-    """Return a thumbnail URL for a clip, or None if not available."""
+    """Return deterministic hit-thumbnail URL for a clip."""
     if not sha256 or start_s is None:
         return None
     fname = f"{sha256}_hit_{int(float(start_s) * 100)}.jpg"
-    fpath = THUMB_DIR / fname
-    if fpath.exists():
-        return f"/thumbnails/{fname}"
-    return None
-
-
-def _fallback_thumb_url(sha256: str | None) -> str | None:
-    """Pick any cached thumbnail for a video hash."""
-    if not sha256:
-        return None
-    poster_path = POSTER_DIR / sha256 / "poster.jpg"
-    if poster_path.exists():
-        return f"/thumbs/{sha256}/poster.jpg"
-    prefix = f"{sha256}_hit_"
-    if not THUMB_DIR.exists():
-        return None
-    for entry in THUMB_DIR.iterdir():
-        name = entry.name
-        if entry.is_file() and name.startswith(prefix) and name.endswith(".jpg"):
-            return f"/thumbnails/{name}"
-    return None
+    return f"/thumbnails/{fname}"
 
 
 def _iso_date(value: datetime | None) -> str | None:
     if value is None:
         return None
     return value.isoformat()
-
-
-def _proxy_path(video_id: int) -> Path:
-    return PROXY_DIR / f"{video_id}.mp4"
-
-
-def _proxy_playback_path(video_id: int) -> Path | None:
-    proxy = _proxy_path(video_id)
-    if proxy.exists() and proxy.is_file():
-        return proxy
-    return None
 
 
 def load_project(project_id: int, db: Session) -> dict | None:
@@ -265,7 +234,7 @@ def get_thumbnail(filename: str):
     file_path = THUMB_DIR / filename
     if not file_path.exists() or not file_path.is_file():
         raise HTTPException(status_code=404, detail="Thumbnail not found")
-    return FileResponse(file_path, media_type="image/jpeg")
+    return FileResponse(file_path, media_type="image/jpeg", headers=DERIVED_CACHE_HEADERS)
 
 
 @app.get("/thumbs/{sha256}/{filename}")
@@ -275,22 +244,45 @@ def get_poster_thumbnail(sha256: str, filename: str):
     file_path = POSTER_DIR / sha256 / filename
     if not file_path.exists() or not file_path.is_file():
         raise HTTPException(status_code=404, detail="Thumbnail not found")
-    return FileResponse(file_path, media_type="image/jpeg")
+    return FileResponse(file_path, media_type="image/jpeg", headers=DERIVED_CACHE_HEADERS)
+
+
+@app.get("/api/vrbe/videos/{video_id}/thumbnail")
+def get_video_thumbnail(video_id: int):
+    with get_db() as db:
+        row = db.execute(
+            text("SELECT thumbnail_path, has_thumbs FROM videos WHERE id = :id"),
+            {"id": video_id},
+        ).mappings().first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Video not found")
+    if not row["has_thumbs"] or not row["thumbnail_path"]:
+        raise HTTPException(status_code=404, detail="Thumbnail not found")
+    file_path = Path(row["thumbnail_path"])
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Thumbnail not found")
+    return FileResponse(file_path, media_type="image/jpeg", headers=DERIVED_CACHE_HEADERS)
 
 
 @app.get("/api/vrbe/videos/{video_id}/proxy")
 def get_video_proxy(video_id: int):
     with get_db() as db:
         row = db.execute(
-            text("SELECT id FROM videos WHERE id = :id"),
+            text("SELECT id, proxy_ready, proxy_path FROM videos WHERE id = :id"),
             {"id": video_id},
         ).mappings().first()
     if row is None:
         raise HTTPException(status_code=404, detail="Video not found")
-    video_path = _proxy_playback_path(video_id)
-    if video_path is None:
+    if not row["proxy_ready"] or not row["proxy_path"]:
         raise HTTPException(status_code=404, detail="Proxy unavailable")
-    return FileResponse(video_path, media_type="video/mp4", headers={"Accept-Ranges": "bytes"})
+    video_path = Path(row["proxy_path"])
+    if not video_path.exists() or not video_path.is_file():
+        raise HTTPException(status_code=404, detail="Proxy unavailable")
+    return FileResponse(
+        video_path,
+        media_type="video/mp4",
+        headers={**DERIVED_CACHE_HEADERS, "Accept-Ranges": "bytes"},
+    )
 
 
 @app.get("/api/vrbe/search", response_model=SearchResultsPage)
@@ -314,6 +306,7 @@ def search_vrbe(
     where_clauses = [
         "v.has_transcript = true",
         "v.has_thumbs = true",
+        "v.thumbnail_path IS NOT NULL",
         "v.duration_s IS NOT NULL",
     ]
 
@@ -375,6 +368,8 @@ def search_vrbe(
             v.duration_s,
             v.created_time,
             v.ingested_at,
+            v.thumbnail_path,
+            v.proxy_ready,
             {select_hit_cols}
             COUNT(*) OVER() AS total_count
         FROM videos v
@@ -399,10 +394,13 @@ def search_vrbe(
             if row["clip_end_s"] is not None
             else min(float(row["duration_s"]), clip_start + 12.0)
         )
-        thumb_url = _thumb_url(row["sha256"], clip_start) or _fallback_thumb_url(row["sha256"])
-        media_path = _proxy_playback_path(int(row["video_id"]))
+        thumb_url = (
+            f"/api/vrbe/videos/{row['video_id']}/thumbnail"
+            if row["thumbnail_path"]
+            else None
+        )
         source_path = Path(row["video_path"])
-        proxy_ready = media_path is not None
+        proxy_ready = bool(row["proxy_ready"])
         proxy_url = f"/api/vrbe/videos/{row['video_id']}/proxy" if proxy_ready else None
         items.append(
             SearchResultItem(

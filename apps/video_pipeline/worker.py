@@ -31,7 +31,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from db import SessionLocal
 from models import ProcessingJob, ProcessingJobItem, Video
 from job_tracking import verify_nas_mount
-from pipeline import process_one
+from pipeline import process_one, generate_proxy_only
 
 # Configuration
 WORKER_ID = os.getenv('WORKER_ID', str(uuid.uuid4()))
@@ -91,9 +91,19 @@ class WorkerLease:
             return False
         
         now = datetime.utcnow()
+        metadata = dict(job.options or {})
+
+        # Pending jobs without an active lease are immediately claimable.
+        if job.status == 'pending' and not metadata.get('worker_id'):
+            metadata['worker_id'] = self.worker_id
+            metadata['worker_acquired_at'] = now.isoformat()
+            metadata['last_heartbeat'] = now.isoformat()
+            job.options = metadata
+            self.acquired_at = now
+            self.last_heartbeat = now
+            return True
         
         # Check if lease is held by another worker
-        metadata = dict(job.options or {})
         if metadata.get('worker_id') and metadata.get('worker_id') != self.worker_id:
             # Another worker has it - check if lease expired
             if metadata.get('last_heartbeat'):
@@ -169,6 +179,95 @@ def signal_handler(signum, frame):
     raise WorkerShutdown()
 
 
+def recover_stalled_processing_jobs() -> int:
+    """
+    Recover processing jobs stuck in 'running' with no running items.
+
+    Returns number of jobs transitioned out of stale state.
+    """
+    session = SessionLocal()
+    recovered = 0
+    try:
+        running_jobs = session.execute(
+            select(ProcessingJob).where(ProcessingJob.status == 'running')
+        ).scalars().all()
+
+        for job in running_jobs:
+            items = session.query(ProcessingJobItem).filter_by(job_id=job.id).all()
+            completed = sum(1 for item in items if item.status == 'completed')
+            failed = sum(1 for item in items if item.status == 'failed')
+            skipped = sum(1 for item in items if item.status == 'skipped')
+            pending = sum(1 for item in items if item.status == 'pending')
+            in_progress = sum(1 for item in items if item.status == 'running')
+
+            job.completed_items = completed
+            job.failed_items = failed
+            job.skipped_items = skipped
+
+            if in_progress > 0:
+                heartbeat_raw = (job.options or {}).get('last_heartbeat')
+                heartbeat_stale = True
+                if heartbeat_raw:
+                    try:
+                        heartbeat_ts = datetime.fromisoformat(heartbeat_raw)
+                        heartbeat_stale = (datetime.utcnow() - heartbeat_ts).total_seconds() >= LEASE_DURATION_SECONDS
+                    except ValueError:
+                        heartbeat_stale = True
+                if heartbeat_stale:
+                    for item in items:
+                        if item.status != 'running':
+                            continue
+                        item.status = 'pending'
+                        item.current_stage = None
+                        item.error_message = "Recovered stale running item"
+                        item.started_at = None
+                        item.finished_at = None
+                    job.status = 'pending'
+                    recovered += 1
+                    logger.warning(
+                        "Recovered stale lease for job %s with %s running item(s)",
+                        job.id,
+                        in_progress,
+                    )
+                continue
+
+            metadata = dict(job.options or {})
+            metadata = {
+                k: v for k, v in metadata.items()
+                if k not in ['worker_id', 'worker_acquired_at', 'last_heartbeat']
+            }
+            job.options = metadata or None
+
+            if pending > 0:
+                job.status = 'pending'
+                recovered += 1
+                logger.warning(
+                    "Recovered stalled processing job %s: %s pending item(s) and no running items",
+                    job.id,
+                    pending,
+                )
+                continue
+
+            # No pending/running items: normalize terminal status.
+            if failed == 0:
+                job.status = 'completed'
+            elif completed == 0:
+                job.status = 'failed'
+            else:
+                job.status = 'completed_with_errors'
+            job.finished_at = datetime.utcnow()
+            recovered += 1
+
+        session.commit()
+        return recovered
+    except Exception:
+        session.rollback()
+        logger.exception("Error recovering stalled processing jobs")
+        return 0
+    finally:
+        session.close()
+
+
 def claim_pending_job() -> Optional[int]:
     """
     Atomically claim a pending job using FOR UPDATE SKIP LOCKED.
@@ -177,6 +276,10 @@ def claim_pending_job() -> Optional[int]:
     """
     session = SessionLocal()
     try:
+        recovered = recover_stalled_processing_jobs()
+        if recovered:
+            logger.warning("Recovered %s stalled processing job(s)", recovered)
+
         job = session.execute(
             select(ProcessingJob)
             .where(ProcessingJob.status == 'pending')
@@ -301,6 +404,38 @@ def process_job_items(job_id: int, max_items: Optional[int] = None) -> tuple[int
                     session.commit()
                     refresh_job_counts()
                     continue
+
+                existing_video = None
+                if item.file_sha256:
+                    existing_video = session.scalar(
+                        select(Video).where(Video.sha256 == item.file_sha256)
+                    )
+                if not existing_video:
+                    existing_video = session.scalar(
+                        select(Video).where(Video.path == str(video_path))
+                    )
+
+                if existing_video and existing_video.has_transcript and existing_video.has_scenes and existing_video.has_thumbs:
+                    try:
+                        if not existing_video.proxy_ready or not existing_video.proxy_path:
+                            generate_proxy_only(existing_video)
+                        item.video_id = existing_video.id
+                        item.status = 'completed'
+                        item.current_stage = None
+                        item.finished_at = datetime.utcnow()
+                        item.error_message = "Already fully characterized"
+                        completed += 1
+                        session.commit()
+                        refresh_job_counts()
+                        continue
+                    except Exception as proxy_err:
+                        item.status = 'failed'
+                        item.error_message = f'Proxy generation failed: {str(proxy_err)[:400]}'
+                        item.finished_at = datetime.utcnow()
+                        failed += 1
+                        session.commit()
+                        refresh_job_counts()
+                        continue
                 
                 # Verify video is in verified import directory
                 if not str(video_path).startswith(str(NAS_MOUNT_POINT / 'media' / 'raw_media')):
