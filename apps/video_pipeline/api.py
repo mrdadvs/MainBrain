@@ -34,6 +34,7 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, futu
 APP_DIR = Path(__file__).resolve().parent
 THUMB_DIR = Path("/mnt/nas/media/derived/hit_thumbs")
 POSTER_DIR = Path("/mnt/nas/media/derived/thumbs")
+PROXY_DIR = Path("/mnt/nas/media/derived/proxies")
 VRBE_WEB_DIR = APP_DIR / "vrbe_web"
 
 app = FastAPI(title="VideoDB API", version="0.1.0")
@@ -146,6 +147,17 @@ def _iso_date(value: datetime | None) -> str | None:
     if value is None:
         return None
     return value.isoformat()
+
+
+def _proxy_path(video_id: int) -> Path:
+    return PROXY_DIR / f"{video_id}.mp4"
+
+
+def _proxy_playback_path(video_id: int) -> Path | None:
+    proxy = _proxy_path(video_id)
+    if proxy.exists() and proxy.is_file():
+        return proxy
+    return None
 
 
 def load_project(project_id: int, db: Session) -> dict | None:
@@ -270,15 +282,15 @@ def get_poster_thumbnail(sha256: str, filename: str):
 def get_video_proxy(video_id: int):
     with get_db() as db:
         row = db.execute(
-            text("SELECT path FROM videos WHERE id = :id"),
+            text("SELECT id FROM videos WHERE id = :id"),
             {"id": video_id},
         ).mappings().first()
     if row is None:
         raise HTTPException(status_code=404, detail="Video not found")
-    video_path = Path(row["path"])
-    if not video_path.exists() or not video_path.is_file():
+    video_path = _proxy_playback_path(video_id)
+    if video_path is None:
         raise HTTPException(status_code=404, detail="Proxy unavailable")
-    return FileResponse(video_path, media_type="video/mp4")
+    return FileResponse(video_path, media_type="video/mp4", headers={"Accept-Ranges": "bytes"})
 
 
 @app.get("/api/vrbe/search", response_model=SearchResultsPage)
@@ -388,13 +400,14 @@ def search_vrbe(
             else min(float(row["duration_s"]), clip_start + 12.0)
         )
         thumb_url = _thumb_url(row["sha256"], clip_start) or _fallback_thumb_url(row["sha256"])
-        media_path = Path(row["video_path"])
-        proxy_ready = media_path.exists() and media_path.is_file()
+        media_path = _proxy_playback_path(int(row["video_id"]))
+        source_path = Path(row["video_path"])
+        proxy_ready = media_path is not None
         proxy_url = f"/api/vrbe/videos/{row['video_id']}/proxy" if proxy_ready else None
         items.append(
             SearchResultItem(
                 video_id=int(row["video_id"]),
-                filename=media_path.name,
+                filename=source_path.name,
                 video_path=row["video_path"],
                 duration_s=float(row["duration_s"]),
                 recorded_at=_iso_date(row["created_time"]),
