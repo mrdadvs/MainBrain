@@ -147,7 +147,12 @@ class SafeMediaImporter:
     def __init__(self):
         self.preview_manifest: Optional[ImportManifest] = None
     
-    def preview_import(self, source_id: str, project_id: Optional[str] = None) -> ImportManifest:
+    def preview_import(
+        self,
+        source_id: str,
+        project_id: Optional[str] = None,
+        check_duplicates: bool = False,
+    ) -> ImportManifest:
         """
         Preview an import operation without copying anything.
         
@@ -201,12 +206,13 @@ class SafeMediaImporter:
                 size_bytes=video_file.size_bytes,
             )
             
-            # Check for duplicates
-            dup = self._check_duplicate(video_file.path, video_file.size_bytes)
-            if dup:
-                manifest.duplicates.append(dup)
-            else:
-                manifest.files.append(record)
+            if check_duplicates:
+                dup = self._check_duplicate(video_file.path, video_file.size_bytes)
+                if dup:
+                    manifest.duplicates.append(dup)
+                    continue
+
+            manifest.files.append(record)
         
         # Check available space on NAS
         available_space = self._get_available_space(dest_dir)
@@ -270,7 +276,12 @@ class SafeMediaImporter:
             self._save_manifest(manifest)
             raise
     
-    def _copy_file_safe(self, record: ImportFileRecord, mount_point: str):
+    def _copy_file_safe(
+        self,
+        record: ImportFileRecord,
+        mount_point: str,
+        source_sha256: Optional[str] = None,
+    ):
         """
         Safely copy a single file with verification.
         
@@ -294,7 +305,8 @@ class SafeMediaImporter:
             shutil.copy2(source, dest_temp)
             
             # Calculate SHA256 checksums
-            source_sha256 = self._calculate_sha256(source)
+            if source_sha256 is None:
+                source_sha256 = self._calculate_sha256(source)
             dest_sha256 = self._calculate_sha256(dest_temp)
             
             record.sha256_source = source_sha256
@@ -323,6 +335,44 @@ class SafeMediaImporter:
                     dest_temp.unlink()
                 except Exception:
                     pass
+
+    def _build_existing_hash_index(self, exclude_import_id: Optional[str] = None) -> dict[str, str]:
+        """
+        Build a hash index of already imported files.
+
+        Returns:
+            Mapping of sha256 -> existing destination path
+        """
+        hash_index: dict[str, str] = {}
+        if not NAS_BASE.exists():
+            return hash_index
+
+        for import_dir in NAS_BASE.iterdir():
+            if not import_dir.is_dir():
+                continue
+            if exclude_import_id and import_dir.name == exclude_import_id:
+                continue
+
+            manifest_path = import_dir / MANIFEST_FILENAME
+            if not manifest_path.exists():
+                continue
+
+            try:
+                with open(manifest_path) as f:
+                    manifest_data = json.load(f)
+            except (json.JSONDecodeError, IOError):
+                continue
+
+            for file_data in manifest_data.get("files", []):
+                existing_path = file_data.get("dest_path")
+                if not existing_path:
+                    continue
+                for key in ("sha256", "sha256_dest"):
+                    file_hash = file_data.get(key)
+                    if file_hash:
+                        hash_index[file_hash] = existing_path
+
+        return hash_index
     
     def _check_duplicate(self, file_path: str, size_bytes: int) -> Optional[DuplicateRecord]:
         """

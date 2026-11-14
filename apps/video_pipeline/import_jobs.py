@@ -18,7 +18,7 @@ from sqlalchemy import and_, select
 from db import SessionLocal
 from models import ImportJob
 from removable_media_discovery import RemovableDevice, RemovableMediaDiscovery
-from safe_media_import import ImportManifest, SafeMediaImporter
+from safe_media_import import DuplicateRecord, ImportManifest, SafeMediaImporter
 from job_tracking import create_processing_job
 
 
@@ -57,7 +57,11 @@ def create_import_job(
 ) -> ImportJob:
     """Create an asynchronous import job and persist its initial manifest."""
     importer = SafeMediaImporter()
-    manifest = importer.preview_import(source_id=source_id, project_id=project_id)
+    manifest = importer.preview_import(
+        source_id=source_id,
+        project_id=project_id,
+        check_duplicates=False,
+    )
     importer._save_manifest(manifest)
 
     with SessionLocal() as db:
@@ -208,6 +212,7 @@ def process_import_job(import_job_id: int) -> None:
 
     importer = SafeMediaImporter()
     source_device = _find_source_device(source_device_id)
+    existing_hashes = importer._build_existing_hash_index(exclude_import_id=manifest.import_id)
 
     for record in manifest.files:
         dest_path = Path(record.dest_path)
@@ -215,9 +220,30 @@ def process_import_job(import_job_id: int) -> None:
             continue
 
         record.original_path = str(Path(source_device.mount_point) / record.relative_path)
+        source_sha256 = importer._calculate_sha256(Path(record.original_path))
+        duplicate_location = existing_hashes.get(source_sha256)
+        if duplicate_location:
+            record.sha256_source = source_sha256
+            record.sha256 = source_sha256
+            record.status = "completed"
+            record.verified = True
+            manifest.duplicates.append(
+                DuplicateRecord(
+                    original_path=record.original_path,
+                    sha256=source_sha256,
+                    existing_location=duplicate_location,
+                    reason="exact_duplicate",
+                )
+            )
+            importer._save_manifest(manifest)
+            _persist_manifest_progress(import_job_id=import_job_id, manifest=manifest, status="running")
+            continue
+
         record.status = "pending"
         record.error = None
-        importer._copy_file_safe(record, source_device.mount_point)
+        importer._copy_file_safe(record, source_device.mount_point, source_sha256=source_sha256)
+        if record.status == "completed" and record.sha256:
+            existing_hashes[record.sha256] = record.dest_path
         importer._save_manifest(manifest)
         _persist_manifest_progress(import_job_id=import_job_id, manifest=manifest, status="running")
 

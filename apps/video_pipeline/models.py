@@ -1,5 +1,5 @@
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
-from sqlalchemy import String, Integer, Float, Boolean, ForeignKey, UniqueConstraint, Text, JSON
+from sqlalchemy import BigInteger, String, Integer, Float, Boolean, ForeignKey, UniqueConstraint, Text, JSON
 from sqlalchemy.dialects.postgresql import TIMESTAMP
 from datetime import datetime
 from typing import Optional
@@ -13,7 +13,7 @@ class Video(Base):
 
     path: Mapped[str] = mapped_column(String, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
-    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
     duration_s: Mapped[float | None] = mapped_column(Float)
     width: Mapped[int | None] = mapped_column(Integer)
@@ -232,7 +232,7 @@ class ImportJob(Base):
     finished_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
 
     total_files: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    total_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    total_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     completed_files: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     failed_files: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     duplicate_files: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
