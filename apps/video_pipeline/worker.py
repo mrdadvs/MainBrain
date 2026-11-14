@@ -37,7 +37,31 @@ from pipeline import process_one
 WORKER_ID = os.getenv('WORKER_ID', str(uuid.uuid4()))
 LEASE_DURATION_SECONDS = 300  # 5 minutes: must heartbeat within this
 HEARTBEAT_INTERVAL_SECONDS = 30  # Update every 30 seconds
-TEMP_WORK_DIR = Path(os.getenv('MB_WORK', '/home/mdv/mainbrain/data/pipeline_work'))
+def _resolve_writable_work_dir(preferred: str | None, fallback: str = "/tmp/mainbrain_work") -> Path:
+    candidates: list[Path] = []
+    if preferred:
+        candidates.append(Path(preferred))
+    candidates.append(Path(fallback))
+
+    last_error: OSError | None = None
+    for candidate in candidates:
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            probe = candidate / ".write_probe"
+            with probe.open("w", encoding="utf-8") as handle:
+                handle.write("ok")
+            probe.unlink(missing_ok=True)
+            return candidate
+        except OSError as exc:
+            last_error = exc
+            continue
+
+    raise RuntimeError(
+        f"No writable work directory available from {[str(c) for c in candidates]}: {last_error}"
+    )
+
+
+TEMP_WORK_DIR = _resolve_writable_work_dir(os.getenv('MB_WORK'))
 MAX_RETRIES = 3
 NAS_MOUNT_POINT = Path('/mnt/nas')
 NAS_MOUNT_SOURCE = '//192.168.1.3/media'
@@ -127,6 +151,7 @@ class WorkerLease:
 
 def setup_logging(level=logging.INFO):
     """Configure logging."""
+    TEMP_WORK_DIR.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
         level=level,
         format='%(asctime)s [%(levelname)s] %(name)s: %(message)s',
@@ -202,6 +227,19 @@ def process_job_items(job_id: int, max_items: Optional[int] = None) -> tuple[int
     skipped = 0
     items_processed = 0
     
+    def refresh_job_counts() -> None:
+        all_items = session.query(ProcessingJobItem).filter_by(job_id=job_id).all()
+        db_completed = sum(1 for row in all_items if row.status == 'completed')
+        db_failed = sum(1 for row in all_items if row.status == 'failed')
+        db_skipped = sum(1 for row in all_items if row.status == 'skipped')
+        job = session.get(ProcessingJob, job_id)
+        if not job:
+            return
+        job.completed_items = db_completed
+        job.failed_items = db_failed
+        job.skipped_items = db_skipped
+        session.commit()
+
     try:
         items = session.execute(
             select(ProcessingJobItem)
@@ -231,6 +269,7 @@ def process_job_items(job_id: int, max_items: Optional[int] = None) -> tuple[int
                     item.finished_at = datetime.utcnow()
                     failed += 1
                     session.commit()
+                    refresh_job_counts()
                     continue
 
                 # Update heartbeat every HEARTBEAT_INTERVAL_SECONDS
@@ -247,6 +286,7 @@ def process_job_items(job_id: int, max_items: Optional[int] = None) -> tuple[int
                     item.finished_at = datetime.utcnow()
                     failed += 1
                     session.commit()
+                    refresh_job_counts()
                     continue
                 
                 # Verify video file exists and is in import
@@ -259,6 +299,7 @@ def process_job_items(job_id: int, max_items: Optional[int] = None) -> tuple[int
                     item.finished_at = datetime.utcnow()
                     failed += 1
                     session.commit()
+                    refresh_job_counts()
                     continue
                 
                 # Verify video is in verified import directory
@@ -310,6 +351,10 @@ def process_job_items(job_id: int, max_items: Optional[int] = None) -> tuple[int
                     item.finished_at = datetime.utcnow()
                     failed += 1
                     session.commit()
+                    refresh_job_counts()
+                    continue
+
+                refresh_job_counts()
             
             except Exception as item_error:
                 logger.error(f"Unexpected error processing item {item.id}: {item_error}\n{traceback.format_exc()}")
@@ -318,6 +363,7 @@ def process_job_items(job_id: int, max_items: Optional[int] = None) -> tuple[int
                 item.finished_at = datetime.utcnow()
                 failed += 1
                 session.commit()
+                refresh_job_counts()
         
         return completed, failed, skipped
     

@@ -1,5 +1,6 @@
 import logging
 import os
+from pathlib import Path
 from dotenv import load_dotenv
 from sqlalchemy import select
 from db import SessionLocal
@@ -10,9 +11,33 @@ from scenes import detect_scene_cuts, build_scenes
 
 load_dotenv()
 
+def _resolve_writable_work_dir(preferred: str | None, fallback: str = "/tmp/mainbrain_work") -> str:
+    candidates: list[Path] = []
+    if preferred:
+        candidates.append(Path(preferred))
+    candidates.append(Path(fallback))
+
+    last_error: OSError | None = None
+    for candidate in candidates:
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+            probe = candidate / ".write_probe"
+            with probe.open("w", encoding="utf-8") as handle:
+                handle.write("ok")
+            probe.unlink(missing_ok=True)
+            return str(candidate)
+        except OSError as exc:
+            last_error = exc
+            continue
+
+    raise RuntimeError(
+        f"No writable MB_WORK directory available from {[str(c) for c in candidates]}: {last_error}"
+    )
+
+
 INBOX = os.getenv("MB_INBOX", "/mnt/nas/media/raw_media")
 OUT_THUMBS = os.getenv("MB_OUT_THUMBS", "/mnt/nas/media/derived/thumbs")
-WORK = os.getenv("MB_WORK", "/tmp/mainbrain_work")
+WORK = _resolve_writable_work_dir(os.getenv("MB_WORK"))
 WHISPER_MODEL = os.getenv("MB_WHISPER_MODEL", "small")
 SCENE_THRESHOLD = float(os.getenv("MB_SCENE_THRESHOLD", "0.35"))
 

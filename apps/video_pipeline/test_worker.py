@@ -30,7 +30,7 @@ from models import ProcessingJob, ProcessingJobItem, Video
 from sqlalchemy import select, text
 from worker import (
     claim_pending_job, process_job_items, finalize_job,
-    WorkerLease, WORKER_ID, get_worker_status
+    WorkerLease, WORKER_ID, get_worker_status, _resolve_writable_work_dir
 )
 
 
@@ -499,6 +499,17 @@ class TestTemporaryFileCleanup(unittest.TestCase):
         # This should not raise even if directory doesn't exist
         with patch('worker.TEMP_WORK_DIR', work_dir):
             cleanup_worker_temp_files()  # Should not error
+
+
+class TestWorkDirResolution(unittest.TestCase):
+    """Test work directory fallback behavior."""
+
+    def test_resolve_work_dir_falls_back_when_preferred_unwritable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fallback = Path(tmp) / "fallback"
+            resolved = _resolve_writable_work_dir("/proc/mainbrain_work", str(fallback))
+            self.assertEqual(resolved, fallback)
+            self.assertTrue(fallback.exists())
 
 
 if __name__ == '__main__':
