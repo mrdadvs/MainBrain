@@ -68,7 +68,7 @@ function VideoCard({ item, isActive, onActivate, onDeactivate }) {
         React.createElement("div", { className: "filename", title: item.filename }, item.filename),
         React.createElement("div", { className: "meta" }, `Clip ${clipLabel} • Recorded ${fmtIsoShort(item.recorded_at)} • Uploaded ${fmtIsoShort(item.uploaded_at)}`),
         !item.proxy_ready && React.createElement("div", { className: "meta warn" }, "Proxy pending"),
-        React.createElement("div", { className: "snippet" }, item.transcript_match || "No matching transcript segment.")
+        React.createElement("div", { className: "snippet" }, item.transcript_match || "No transcript available.")
       )
     )
   );

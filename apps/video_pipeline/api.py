@@ -346,7 +346,17 @@ def search_vrbe(
     hits_cte = ""
     hits_join = ""
     hits_filter = ""
-    select_hit_cols = "NULL::double precision AS clip_start_s, NULL::double precision AS clip_end_s, NULL::text AS transcript_match,"
+    select_hit_cols = """
+        NULL::double precision AS clip_start_s,
+        NULL::double precision AS clip_end_s,
+        (
+            SELECT ts.text
+            FROM transcript_segments ts
+            WHERE ts.video_id = v.id
+            ORDER BY ts.start_s ASC
+            LIMIT 1
+        ) AS transcript_match,
+    """
 
     if query_terms:
         params["query_terms"] = query_terms
@@ -366,14 +376,23 @@ def search_vrbe(
         select_hit_cols = """
             wh.clip_start_s,
             wh.clip_end_s,
-            (
-                SELECT ts.text
-                FROM transcript_segments ts
-                WHERE ts.video_id = v.id
-                  AND ts.start_s <= wh.clip_start_s + 8
-                  AND ts.end_s >= wh.clip_start_s - 8
-                ORDER BY ts.start_s ASC
-                LIMIT 1
+            COALESCE(
+                (
+                    SELECT ts.text
+                    FROM transcript_segments ts
+                    WHERE ts.video_id = v.id
+                      AND ts.start_s <= wh.clip_start_s + 8
+                      AND ts.end_s >= wh.clip_start_s - 8
+                    ORDER BY ts.start_s ASC
+                    LIMIT 1
+                ),
+                (
+                    SELECT ts2.text
+                    FROM transcript_segments ts2
+                    WHERE ts2.video_id = v.id
+                    ORDER BY ts2.start_s ASC
+                    LIMIT 1
+                )
             ) AS transcript_match,
         """
 
