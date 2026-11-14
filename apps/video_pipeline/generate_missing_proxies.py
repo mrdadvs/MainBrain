@@ -28,7 +28,7 @@ def main() -> int:
             .where(Video.has_scenes.is_(True))
             .where(Video.has_thumbs.is_(True))
             .where(Video.proxy_ready.is_(False))
-            .order_by(Video.id.asc())
+            .order_by(Video.created_time.desc().nullslast(), Video.ingested_at.desc(), Video.id.desc())
         ).all()
 
     processed = 0

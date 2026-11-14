@@ -26,8 +26,10 @@ class Video(Base):
     has_scenes: Mapped[bool] = mapped_column(Boolean, default=lambda: False)
     has_thumbs: Mapped[bool] = mapped_column(Boolean, default=lambda: False)
     thumbnail_path: Mapped[str | None] = mapped_column(String, nullable=True)
+    local_thumbnail_path: Mapped[str | None] = mapped_column(String, nullable=True)
     proxy_ready: Mapped[bool] = mapped_column(Boolean, default=lambda: False)
     proxy_path: Mapped[str | None] = mapped_column(String, nullable=True)
+    local_proxy_path: Mapped[str | None] = mapped_column(String, nullable=True)
     project_title: Mapped[str | None] = mapped_column(String, nullable=True)
     
     # Audio detection and transcription status

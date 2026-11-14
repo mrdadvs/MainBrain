@@ -21,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, Session
+from derived_media import NAS_THUMBS_ROOT, LOCAL_THUMBS_ROOT
 
 load_dotenv()
 
@@ -33,7 +34,7 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, futu
 
 APP_DIR = Path(__file__).resolve().parent
 THUMB_DIR = Path("/mnt/nas/media/derived/hit_thumbs")
-POSTER_DIR = Path("/mnt/nas/media/derived/thumbs")
+POSTER_DIR = NAS_THUMBS_ROOT
 VRBE_WEB_DIR = APP_DIR / "vrbe_web"
 DERIVED_CACHE_HEADERS = {"Cache-Control": "public, max-age=31536000, immutable"}
 
@@ -241,7 +242,8 @@ def get_thumbnail(filename: str):
 def get_poster_thumbnail(sha256: str, filename: str):
     if filename != "poster.jpg":
         raise HTTPException(status_code=404, detail="Thumbnail not found")
-    file_path = POSTER_DIR / sha256 / filename
+    local_path = LOCAL_THUMBS_ROOT / sha256 / filename
+    file_path = local_path if local_path.exists() and local_path.is_file() else POSTER_DIR / sha256 / filename
     if not file_path.exists() or not file_path.is_file():
         raise HTTPException(status_code=404, detail="Thumbnail not found")
     return FileResponse(file_path, media_type="image/jpeg", headers=DERIVED_CACHE_HEADERS)
@@ -251,14 +253,23 @@ def get_poster_thumbnail(sha256: str, filename: str):
 def get_video_thumbnail(video_id: int):
     with get_db() as db:
         row = db.execute(
-            text("SELECT thumbnail_path, has_thumbs FROM videos WHERE id = :id"),
+            text(
+                "SELECT thumbnail_path, local_thumbnail_path, has_thumbs "
+                "FROM videos WHERE id = :id"
+            ),
             {"id": video_id},
         ).mappings().first()
     if row is None:
         raise HTTPException(status_code=404, detail="Video not found")
     if not row["has_thumbs"] or not row["thumbnail_path"]:
         raise HTTPException(status_code=404, detail="Thumbnail not found")
-    file_path = Path(row["thumbnail_path"])
+    file_path = None
+    if row["local_thumbnail_path"]:
+        local = Path(row["local_thumbnail_path"])
+        if local.exists() and local.is_file():
+            file_path = local
+    if file_path is None:
+        file_path = Path(row["thumbnail_path"])
     if not file_path.exists() or not file_path.is_file():
         raise HTTPException(status_code=404, detail="Thumbnail not found")
     return FileResponse(file_path, media_type="image/jpeg", headers=DERIVED_CACHE_HEADERS)
@@ -268,14 +279,23 @@ def get_video_thumbnail(video_id: int):
 def get_video_proxy(video_id: int):
     with get_db() as db:
         row = db.execute(
-            text("SELECT id, proxy_ready, proxy_path FROM videos WHERE id = :id"),
+            text(
+                "SELECT id, proxy_ready, proxy_path, local_proxy_path "
+                "FROM videos WHERE id = :id"
+            ),
             {"id": video_id},
         ).mappings().first()
     if row is None:
         raise HTTPException(status_code=404, detail="Video not found")
     if not row["proxy_ready"] or not row["proxy_path"]:
         raise HTTPException(status_code=404, detail="Proxy unavailable")
-    video_path = Path(row["proxy_path"])
+    video_path = None
+    if row["local_proxy_path"]:
+        local = Path(row["local_proxy_path"])
+        if local.exists() and local.is_file():
+            video_path = local
+    if video_path is None:
+        video_path = Path(row["proxy_path"])
     if not video_path.exists() or not video_path.is_file():
         raise HTTPException(status_code=404, detail="Proxy unavailable")
     return FileResponse(

@@ -17,6 +17,15 @@ from util_ffmpeg import (
 )
 from transcribe import transcribe_words
 from scenes import detect_scene_cuts, build_scenes
+from derived_media import (
+    validate_local_media_mount,
+    local_thumbnail_path,
+    nas_thumbnail_path,
+    local_proxy_path,
+    nas_proxy_path,
+    copy_verified,
+    enforce_local_proxy_capacity,
+)
 
 load_dotenv()
 
@@ -45,8 +54,6 @@ def _resolve_writable_work_dir(preferred: str | None, fallback: str = "/tmp/main
 
 
 INBOX = os.getenv("MB_INBOX", "/mnt/nas/media/raw_media")
-OUT_THUMBS = os.getenv("MB_OUT_THUMBS", "/mnt/nas/media/derived/thumbs")
-OUT_PROXIES = os.getenv("MB_OUT_PROXIES", "/mnt/nas/media/derived/proxies")
 WORK = _resolve_writable_work_dir(os.getenv("MB_WORK"))
 WHISPER_MODEL = os.getenv("MB_WHISPER_MODEL", "small")
 SCENE_THRESHOLD = float(os.getenv("MB_SCENE_THRESHOLD", "0.35"))
@@ -60,7 +67,7 @@ def is_video(path: str) -> bool:
 
 
 def proxy_path_for_video(video_id: int) -> str:
-    return str(Path(OUT_PROXIES) / f"{video_id}.mp4")
+    return str(nas_proxy_path(video_id))
 
 
 def _ensure_local_staging_capacity(source_path: str):
@@ -211,30 +218,41 @@ def run_scenes(video: Video, source_path: str | None = None):
         db.commit()
 
 def run_thumbs(video: Video, source_path: str | None = None):
+    validate_local_media_mount()
     source = source_path or video.path
-    poster = os.path.join(OUT_THUMBS, video.sha256, "poster.jpg")
-    frame_jpg(source, poster, t_s=0.0)
+    poster_local = local_thumbnail_path(video.sha256)
+    poster_nas = nas_thumbnail_path(video.sha256)
+    frame_jpg(source, str(poster_local), t_s=0.0)
+    copy_verified(poster_local, poster_nas)
 
     with SessionLocal() as db:
         clips = db.scalars(select(Clip).where(Clip.video_id == video.id)).all()
         for c in clips:
             mid = (c.start_s + c.end_s) / 2.0
-            out = os.path.join(OUT_THUMBS, video.sha256, f"clip_{c.id}.jpg")
-            frame_jpg(source, out, t_s=mid)
-            c.thumb_path = out
+            out_local = poster_local.parent / f"clip_{c.id}.jpg"
+            out_nas = poster_nas.parent / f"clip_{c.id}.jpg"
+            frame_jpg(source, str(out_local), t_s=mid)
+            copy_verified(out_local, out_nas)
+            c.thumb_path = str(out_nas)
         v = db.get(Video, video.id)
         v.has_thumbs = True
-        v.thumbnail_path = poster
+        v.thumbnail_path = str(poster_nas)
+        v.local_thumbnail_path = str(poster_local)
         db.commit()
 
 def run_proxy(video: Video, source_path: str | None = None):
-    proxy_path = proxy_path_for_video(video.id)
+    validate_local_media_mount()
+    proxy_local = local_proxy_path(video.id)
+    proxy_nas = nas_proxy_path(video.id)
     source = source_path or video.path
-    build_lightweight_proxy(source, proxy_path)
+    build_lightweight_proxy(source, str(proxy_local))
+    copy_verified(proxy_local, proxy_nas)
     with SessionLocal() as db:
         v = db.get(Video, video.id)
         v.proxy_ready = True
-        v.proxy_path = proxy_path
+        v.proxy_path = str(proxy_nas)
+        v.local_proxy_path = str(proxy_local)
+        enforce_local_proxy_capacity(db)
         db.commit()
 
 
