@@ -8,9 +8,10 @@ services:
     container_name: openclaw-gateway
     restart: unless-stopped
     init: true
+    entrypoint: ["node", "dist/index.js"]
     
     env_file:
-      - path: .env
+      - path: .env.local
         required: false
     
     environment:
@@ -107,8 +108,6 @@ services:
     # Start gateway using official OpenClaw command
     command:
       [
-        "node",
-        "dist/index.js",
         "gateway",
         "--bind",
         "lan",
@@ -160,6 +159,12 @@ services:
       - type: bind
         source: /run/media
         target: /run/media
+        bind:
+          propagation: rslave
+        read_only: true
+      - type: bind
+        source: /mnt/gopro
+        target: /mnt/gopro
         bind:
           propagation: rslave
         read_only: true
@@ -233,7 +238,7 @@ services:
     network_mode: "service:openclaw-gateway"
     
     env_file:
-      - path: .env
+      - path: .env.local
         required: false
     
     environment:
