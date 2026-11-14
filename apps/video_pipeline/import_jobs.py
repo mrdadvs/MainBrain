@@ -223,18 +223,23 @@ def process_import_job(import_job_id: int) -> None:
         source_sha256 = importer._calculate_sha256(Path(record.original_path))
         duplicate_location = existing_hashes.get(source_sha256)
         if duplicate_location:
+            record.dest_path = duplicate_location
             record.sha256_source = source_sha256
             record.sha256 = source_sha256
             record.status = "completed"
             record.verified = True
-            manifest.duplicates.append(
-                DuplicateRecord(
-                    original_path=record.original_path,
-                    sha256=source_sha256,
-                    existing_location=duplicate_location,
-                    reason="exact_duplicate",
+            if not any(
+                dup.original_path == record.original_path and dup.sha256 == source_sha256
+                for dup in manifest.duplicates
+            ):
+                manifest.duplicates.append(
+                    DuplicateRecord(
+                        original_path=record.original_path,
+                        sha256=source_sha256,
+                        existing_location=duplicate_location,
+                        reason="exact_duplicate",
+                    )
                 )
-            )
             importer._save_manifest(manifest)
             _persist_manifest_progress(import_job_id=import_job_id, manifest=manifest, status="running")
             continue

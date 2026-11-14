@@ -170,15 +170,51 @@ def create_processing_job(import_id: str, options: Optional[dict] = None) -> Pro
         db.flush()  # Get job.id for items
         
         # Create job items
+        skipped_count = 0
+        completed_count = 0
         for file_record in valid_files:
+            existing_video = None
+            sha256 = file_record.get("sha256")
+            if sha256:
+                existing_video = db.scalar(select(Video).where(Video.sha256 == sha256))
+
+            item_status = "pending"
+            item_video_id = None
+            item_stage = None
+            item_error = None
+            item_finished_at = None
+            if (
+                existing_video
+                and existing_video.has_transcript
+                and existing_video.has_scenes
+                and existing_video.has_thumbs
+            ):
+                item_status = "skipped"
+                item_video_id = existing_video.id
+                item_stage = "thumbnails"
+                item_error = "Already fully characterized"
+                item_finished_at = datetime.utcnow()
+                skipped_count += 1
+
             item = ProcessingJobItem(
                 job_id=job.id,
                 file_path=file_record["dest_path"],
                 original_path=file_record.get("original_path"),
                 file_sha256=file_record.get("sha256"),
-                status="pending"
+                status=item_status,
+                video_id=item_video_id,
+                current_stage=item_stage,
+                error_message=item_error,
+                finished_at=item_finished_at,
             )
             db.add(item)
+
+        job.skipped_items = skipped_count
+        job.completed_items = completed_count
+        job.failed_items = 0
+        if skipped_count == len(valid_files):
+            job.status = "completed"
+            job.finished_at = datetime.utcnow()
         
         try:
             db.commit()

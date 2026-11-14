@@ -202,6 +202,44 @@ class TestJobCreation:
                 assert len(items) == 2
                 assert all(i.status == "pending" for i in items)
                 assert all(i.job_id == job.id for i in items)
+
+    def test_create_job_skips_fully_characterized_sha_matches(self, test_manifest, clean_db):
+        """Items with existing fully characterized videos are skipped."""
+        manifest, import_dir = test_manifest
+        seeded_sha = manifest["files"][0]["sha256"]
+
+        try:
+            with SessionLocal() as db:
+                db.add(
+                    Video(
+                        path="/mnt/nas/media/raw_media/existing/GX011241.MP4",
+                        sha256=seeded_sha,
+                        size_bytes=manifest["files"][0]["size_bytes"],
+                        duration_s=1.0,
+                        has_transcript=True,
+                        has_scenes=True,
+                        has_thumbs=True,
+                    )
+                )
+                db.commit()
+
+            with patch.object(job_tracking, 'NAS_BASE', import_dir.parent):
+                with patch.object(job_tracking, 'verify_nas_mount', return_value=True):
+                    job = job_tracking.create_processing_job(TEST_IMPORT_ID)
+                    items = job_tracking.get_processing_job_items(job.id)
+                    by_sha = {i.file_sha256: i for i in items}
+
+                    assert by_sha[manifest["files"][0]["sha256"]].status == "skipped"
+                    assert by_sha[manifest["files"][1]["sha256"]].status == "pending"
+
+                    refreshed = job_tracking.get_processing_job(job.id)
+                    assert refreshed.skipped_items == 1
+        finally:
+            with SessionLocal() as db:
+                db.execute(
+                    Video.__table__.delete().where(Video.sha256 == seeded_sha)
+                )
+                db.commit()
     
     def test_create_job_rejects_nas_not_mounted(self, test_manifest, clean_db):
         """Reject job creation if NAS not mounted."""
