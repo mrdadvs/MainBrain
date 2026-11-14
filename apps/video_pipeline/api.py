@@ -8,12 +8,16 @@ All routes are prefixed /api.
 Uses plain SQL via SQLAlchemy core — no async, no heavy ORM magic.
 """
 import os
+from datetime import date
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, Session
@@ -27,7 +31,10 @@ if not DB_URL:
 engine = create_engine(DB_URL, future=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, future=True)
 
-THUMB_DIR = "/mnt/nas/media/derived/hit_thumbs"
+APP_DIR = Path(__file__).resolve().parent
+THUMB_DIR = Path("/mnt/nas/media/derived/hit_thumbs")
+POSTER_DIR = Path("/mnt/nas/media/derived/thumbs")
+VRBE_WEB_DIR = APP_DIR / "vrbe_web"
 
 app = FastAPI(title="VideoDB API", version="0.1.0")
 
@@ -37,6 +44,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.mount("/vrbe", StaticFiles(directory=VRBE_WEB_DIR, html=True), name="vrbe")
 
 
 # ---------------------------------------------------------------------------
@@ -74,6 +83,29 @@ class ClipAttach(BaseModel):
     note: Optional[str] = None
 
 
+class SearchResultItem(BaseModel):
+    video_id: int
+    filename: str
+    video_path: str
+    duration_s: float
+    recorded_at: Optional[str]
+    uploaded_at: Optional[str]
+    clip_start_s: float
+    clip_end_s: float
+    transcript_match: Optional[str]
+    thumbnail_url: Optional[str]
+    proxy_url: Optional[str]
+    proxy_ready: bool
+
+
+class SearchResultsPage(BaseModel):
+    page: int
+    page_size: int
+    total_results: int
+    total_pages: int
+    items: list[SearchResultItem]
+
+
 # ---------------------------------------------------------------------------
 # DB helper
 # ---------------------------------------------------------------------------
@@ -87,10 +119,33 @@ def _thumb_url(sha256: str | None, start_s: float | None) -> str | None:
     if not sha256 or start_s is None:
         return None
     fname = f"{sha256}_hit_{int(float(start_s) * 100)}.jpg"
-    fpath = os.path.join(THUMB_DIR, fname)
-    if os.path.exists(fpath):
+    fpath = THUMB_DIR / fname
+    if fpath.exists():
         return f"/thumbnails/{fname}"
     return None
+
+
+def _fallback_thumb_url(sha256: str | None) -> str | None:
+    """Pick any cached thumbnail for a video hash."""
+    if not sha256:
+        return None
+    poster_path = POSTER_DIR / sha256 / "poster.jpg"
+    if poster_path.exists():
+        return f"/thumbs/{sha256}/poster.jpg"
+    prefix = f"{sha256}_hit_"
+    if not THUMB_DIR.exists():
+        return None
+    for entry in THUMB_DIR.iterdir():
+        name = entry.name
+        if entry.is_file() and name.startswith(prefix) and name.endswith(".jpg"):
+            return f"/thumbnails/{name}"
+    return None
+
+
+def _iso_date(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    return value.isoformat()
 
 
 def load_project(project_id: int, db: Session) -> dict | None:
@@ -186,6 +241,180 @@ def load_project(project_id: int, db: Session) -> dict | None:
 @app.get("/api/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/")
+def root_redirect():
+    return RedirectResponse(url="/vrbe/")
+
+
+@app.get("/thumbnails/{filename}")
+def get_thumbnail(filename: str):
+    file_path = THUMB_DIR / filename
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Thumbnail not found")
+    return FileResponse(file_path, media_type="image/jpeg")
+
+
+@app.get("/thumbs/{sha256}/{filename}")
+def get_poster_thumbnail(sha256: str, filename: str):
+    if filename != "poster.jpg":
+        raise HTTPException(status_code=404, detail="Thumbnail not found")
+    file_path = POSTER_DIR / sha256 / filename
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Thumbnail not found")
+    return FileResponse(file_path, media_type="image/jpeg")
+
+
+@app.get("/api/vrbe/videos/{video_id}/proxy")
+def get_video_proxy(video_id: int):
+    with get_db() as db:
+        row = db.execute(
+            text("SELECT path FROM videos WHERE id = :id"),
+            {"id": video_id},
+        ).mappings().first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Video not found")
+    video_path = Path(row["path"])
+    if not video_path.exists() or not video_path.is_file():
+        raise HTTPException(status_code=404, detail="Proxy unavailable")
+    return FileResponse(video_path, media_type="video/mp4")
+
+
+@app.get("/api/vrbe/search", response_model=SearchResultsPage)
+def search_vrbe(
+    query: Optional[str] = Query(default=None),
+    recorded_from: Optional[date] = Query(default=None),
+    recorded_to: Optional[date] = Query(default=None),
+    uploaded_from: Optional[date] = Query(default=None),
+    uploaded_to: Optional[date] = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=24, ge=1, le=96),
+):
+    cleaned_query = (query or "").strip().lower()
+    query_terms = [t for t in cleaned_query.split() if t]
+
+    params: dict = {
+        "limit": page_size,
+        "offset": (page - 1) * page_size,
+    }
+
+    where_clauses = [
+        "v.has_transcript = true",
+        "v.has_thumbs = true",
+        "v.duration_s IS NOT NULL",
+    ]
+
+    if recorded_from is not None:
+        where_clauses.append("v.created_time::date >= :recorded_from")
+        params["recorded_from"] = recorded_from
+    if recorded_to is not None:
+        where_clauses.append("v.created_time::date <= :recorded_to")
+        params["recorded_to"] = recorded_to
+    if uploaded_from is not None:
+        where_clauses.append("v.ingested_at::date >= :uploaded_from")
+        params["uploaded_from"] = uploaded_from
+    if uploaded_to is not None:
+        where_clauses.append("v.ingested_at::date <= :uploaded_to")
+        params["uploaded_to"] = uploaded_to
+
+    hits_cte = ""
+    hits_join = ""
+    hits_filter = ""
+    select_hit_cols = "NULL::double precision AS clip_start_s, NULL::double precision AS clip_end_s, NULL::text AS transcript_match,"
+
+    if query_terms:
+        params["query_terms"] = query_terms
+        hits_cte = """
+            WITH word_hits AS (
+                SELECT
+                    tw.video_id,
+                    MIN(tw.start_s) AS clip_start_s,
+                    MAX(tw.end_s) AS clip_end_s
+                FROM transcript_words tw
+                WHERE tw.word = ANY(:query_terms)
+                GROUP BY tw.video_id
+            )
+        """
+        hits_join = "JOIN word_hits wh ON wh.video_id = v.id"
+        hits_filter = "AND wh.video_id IS NOT NULL"
+        select_hit_cols = """
+            wh.clip_start_s,
+            wh.clip_end_s,
+            (
+                SELECT ts.text
+                FROM transcript_segments ts
+                WHERE ts.video_id = v.id
+                  AND ts.start_s <= wh.clip_start_s + 8
+                  AND ts.end_s >= wh.clip_start_s - 8
+                ORDER BY ts.start_s ASC
+                LIMIT 1
+            ) AS transcript_match,
+        """
+
+    where_sql = " AND ".join(where_clauses)
+
+    search_sql = f"""
+        {hits_cte}
+        SELECT
+            v.id AS video_id,
+            v.path AS video_path,
+            v.sha256,
+            v.duration_s,
+            v.created_time,
+            v.ingested_at,
+            {select_hit_cols}
+            COUNT(*) OVER() AS total_count
+        FROM videos v
+        {hits_join}
+        WHERE {where_sql}
+        {hits_filter}
+        ORDER BY COALESCE(v.created_time, v.ingested_at) DESC, v.id DESC
+        LIMIT :limit OFFSET :offset
+    """
+
+    with get_db() as db:
+        rows = db.execute(text(search_sql), params).mappings().all()
+
+    total_results = int(rows[0]["total_count"]) if rows else 0
+    total_pages = (total_results + page_size - 1) // page_size if total_results else 0
+
+    items: list[SearchResultItem] = []
+    for row in rows:
+        clip_start = float(row["clip_start_s"] if row["clip_start_s"] is not None else 0.0)
+        clip_end = float(
+            row["clip_end_s"]
+            if row["clip_end_s"] is not None
+            else min(float(row["duration_s"]), clip_start + 12.0)
+        )
+        thumb_url = _thumb_url(row["sha256"], clip_start) or _fallback_thumb_url(row["sha256"])
+        media_path = Path(row["video_path"])
+        proxy_ready = media_path.exists() and media_path.is_file()
+        proxy_url = f"/api/vrbe/videos/{row['video_id']}/proxy" if proxy_ready else None
+        items.append(
+            SearchResultItem(
+                video_id=int(row["video_id"]),
+                filename=media_path.name,
+                video_path=row["video_path"],
+                duration_s=float(row["duration_s"]),
+                recorded_at=_iso_date(row["created_time"]),
+                uploaded_at=_iso_date(row["ingested_at"]),
+                clip_start_s=clip_start,
+                clip_end_s=max(clip_start + 0.25, clip_end),
+                transcript_match=row["transcript_match"],
+                thumbnail_url=thumb_url,
+                proxy_url=proxy_url,
+                proxy_ready=proxy_ready,
+            )
+        )
+
+    return SearchResultsPage(
+        page=page,
+        page_size=page_size,
+        total_results=total_results,
+        total_pages=total_pages,
+        items=items,
+    )
 
 
 # --- Projects ---

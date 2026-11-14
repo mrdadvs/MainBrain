@@ -1,0 +1,18 @@
+# User unit for the VideoDB API + VRBE UI on port 8502.
+# Install (no sudo; user lingering is enabled):
+#   systemctl --user link /home/mdv/mainbrain/apps/video_pipeline/systemd/mainbrain-videodb-api.service
+#   systemctl --user enable --now mainbrain-videodb-api.service
+[Unit]
+Description=MainBrain VideoDB API + VRBE UI (FastAPI on 8502)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/mdv/mainbrain/apps/video_pipeline
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/mdv/mainbrain/apps/video_pipeline/.venv/bin/python -m uvicorn api:app --host 0.0.0.0 --port 8502
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
