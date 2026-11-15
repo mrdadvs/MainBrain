@@ -170,3 +170,59 @@ Missing/incorrect guild channel allowlist, mention policy, or account->agent bin
 docker exec openclaw-gateway openclaw channels status --json --probe
 docker exec openclaw-gateway openclaw config get bindings --json
 ```
+
+---
+
+## 10) GoPro SD remount not visible in `videodb-mcp`
+
+**Symptom**
+- Host can read `/mnt/gopro/DCIM`.
+- `docker exec videodb-mcp ls /mnt/gopro/DCIM` returns `Input/output error` after card removal/reinsert.
+
+**Cause**
+- Binding `/mnt/gopro` directly can pin the container to a stale mount instance after unmount/remount cycles.
+
+**Persistent fix**
+- Bind the shared parent `/mnt` into `videodb-mcp` as read-only with `rslave` propagation.
+- Keep `/mnt/nas` as a dedicated read-write bind for imports.
+
+In [docker-compose.yml](/home/mdv/mainbrain/infra/openclaw/docker-compose.yml):
+- `source: /mnt` -> `target: /mnt`, `propagation: rslave`, `read_only: true`
+- remove direct `/mnt/gopro` bind
+
+This survives reboot because the Compose config is persistent and the service uses `restart: unless-stopped`.
+
+**Safe rollout (job-aware)**
+1. Verify no active import/characterization jobs:
+   ```bash
+   docker exec videodb-mcp sh -lc 'python - <<\"PY\"
+   from sqlalchemy import create_engine, text
+   from db import DATABASE_URL
+
+   engine = create_engine(DATABASE_URL)
+   with engine.connect() as conn:
+       p = conn.execute(text(\"SELECT status, COUNT(*) FROM processing_jobs WHERE status IN ('pending','running') GROUP BY status ORDER BY status\")).fetchall()
+       i = conn.execute(text(\"SELECT status, COUNT(*) FROM import_jobs WHERE status IN ('pending','running') GROUP BY status ORDER BY status\")).fetchall()
+   print(\"processing_active\", p)
+   print(\"import_active\", i)
+   PY'
+   ```
+2. Recreate only `videodb-mcp`:
+   ```bash
+   docker compose -f infra/openclaw/docker-compose.yml up -d --no-deps --force-recreate videodb-mcp
+   ```
+
+**Verification**
+```bash
+# Container sees current card
+docker exec videodb-mcp ls /mnt/gopro/DCIM
+
+# Librarian MCP source discovery
+docker exec videodb-mcp sh -lc 'python - <<\"PY\"
+from mcp_server import list_import_sources_impl
+res = list_import_sources_impl()
+print(res.content[0].text)
+PY'
+```
+
+For hot-plug validation, unmount/remount the card on host, then rerun the two verification commands above without restarting `videodb-mcp`.

@@ -163,8 +163,8 @@ services:
           propagation: rslave
         read_only: true
       - type: bind
-        source: /mnt/gopro
-        target: /mnt/gopro
+        source: /mnt
+        target: /mnt
         bind:
           propagation: rslave
         read_only: true
