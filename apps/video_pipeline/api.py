@@ -98,6 +98,12 @@ class SearchResultItem(BaseModel):
     thumbnail_url: Optional[str]
     proxy_url: Optional[str]
     proxy_ready: bool
+    project_id: Optional[int] = None
+    assigned_project_title: Optional[str] = None
+
+
+class VideoProjectAssign(BaseModel):
+    project_id: Optional[int]  # null unassigns the video
 
 
 class SearchResultsPage(BaseModel):
@@ -314,6 +320,7 @@ def search_vrbe(
     uploaded_to: Optional[date] = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=24, ge=1, le=96),
+    project_id: Optional[int] = Query(default=None),
 ):
     cleaned_query = (query or "").strip().lower()
     query_terms = [t for t in cleaned_query.split() if t]
@@ -342,6 +349,9 @@ def search_vrbe(
     if uploaded_to is not None:
         where_clauses.append("v.ingested_at::date <= :uploaded_to")
         params["uploaded_to"] = uploaded_to
+    if project_id is not None:
+        where_clauses.append("v.project_id = :project_id")
+        params["project_id"] = project_id
 
     hits_cte = ""
     hits_join = ""
@@ -409,9 +419,12 @@ def search_vrbe(
             v.ingested_at,
             v.thumbnail_path,
             v.proxy_ready,
+            v.project_id,
+            p.title AS assigned_project_title,
             {select_hit_cols}
             COUNT(*) OVER() AS total_count
         FROM videos v
+        LEFT JOIN projects p ON p.id = v.project_id
         {hits_join}
         WHERE {where_sql}
         {hits_filter}
@@ -455,6 +468,8 @@ def search_vrbe(
                 thumbnail_url=thumb_url,
                 proxy_url=proxy_url,
                 proxy_ready=proxy_ready,
+                project_id=row["project_id"],
+                assigned_project_title=row["assigned_project_title"],
             )
         )
 
@@ -465,6 +480,68 @@ def search_vrbe(
         total_pages=total_pages,
         items=items,
     )
+
+
+# --- Video project assignment ---
+
+def _load_video_detail(video_id: int, db: Session) -> dict | None:
+    row = db.execute(text("""
+        SELECT v.id, v.path, v.duration_s, v.created_time, v.ingested_at,
+               v.review_status, v.thumbnail_path, v.proxy_ready,
+               v.project_id, p.title AS assigned_project_title
+        FROM videos v
+        LEFT JOIN projects p ON p.id = v.project_id
+        WHERE v.id = :video_id
+    """), {"video_id": video_id}).mappings().first()
+    if row is None:
+        return None
+
+    proxy_ready = bool(row["proxy_ready"])
+    return {
+        "video_id":               row["id"],
+        "filename":               Path(row["path"]).name,
+        "video_path":             row["path"],
+        "duration_s":             float(row["duration_s"]) if row["duration_s"] is not None else None,
+        "recorded_at":            _iso_date(row["created_time"]),
+        "uploaded_at":            _iso_date(row["ingested_at"]),
+        "review_status":          row["review_status"],
+        "thumbnail_url":          f"/api/vrbe/videos/{row['id']}/thumbnail" if row["thumbnail_path"] else None,
+        "proxy_url":              f"/api/vrbe/videos/{row['id']}/proxy" if proxy_ready else None,
+        "proxy_ready":            proxy_ready,
+        "project_id":             row["project_id"],
+        "assigned_project_title": row["assigned_project_title"],
+    }
+
+
+@app.get("/api/videos/{video_id}")
+def get_video(video_id: int):
+    with get_db() as db:
+        video = _load_video_detail(video_id, db)
+    if video is None:
+        raise HTTPException(status_code=404, detail="Video not found")
+    return video
+
+
+@app.put("/api/videos/{video_id}/project")
+def assign_video_project(video_id: int, body: VideoProjectAssign):
+    with get_db() as db:
+        if body.project_id is not None:
+            project_exists = db.execute(
+                text("SELECT 1 FROM projects WHERE id = :id"), {"id": body.project_id}
+            ).scalar()
+            if not project_exists:
+                raise HTTPException(status_code=404, detail="Project not found")
+
+        result = db.execute(
+            text("UPDATE videos SET project_id = :project_id WHERE id = :video_id"),
+            {"project_id": body.project_id, "video_id": video_id},
+        )
+        if result.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Video not found")
+        db.commit()
+        video = _load_video_detail(video_id, db)
+
+    return video
 
 
 # --- Projects ---

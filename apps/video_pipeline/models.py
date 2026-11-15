@@ -30,7 +30,10 @@ class Video(Base):
     proxy_ready: Mapped[bool] = mapped_column(Boolean, default=lambda: False)
     proxy_path: Mapped[str | None] = mapped_column(String, nullable=True)
     local_proxy_path: Mapped[str | None] = mapped_column(String, nullable=True)
-    project_title: Mapped[str | None] = mapped_column(String, nullable=True)
+    project_title: Mapped[str | None] = mapped_column(String, nullable=True)  # legacy free-text tag; project_id is authoritative
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     
     # Audio detection and transcription status
     has_audio_stream: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # None = not checked, True/False = result
@@ -39,6 +42,7 @@ class Video(Base):
     # Review and classification status
     review_status: Mapped[str] = mapped_column(String, default=lambda: "unassigned")  # unassigned | assigned | reviewed | archived
 
+    project = relationship("Project")
     clips = relationship("Clip", back_populates="video", cascade="all, delete-orphan")
     segments = relationship("TranscriptSegment", back_populates="video", cascade="all, delete-orphan")
     words = relationship("TranscriptWord", back_populates="video", cascade="all, delete-orphan")

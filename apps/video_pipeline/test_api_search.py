@@ -37,6 +37,8 @@ def test_search_vrbe_uses_db_metadata_without_filesystem_checks(monkeypatch):
             "clip_end_s": None,
             "transcript_match": None,
             "total_count": 1,
+            "project_id": None,
+            "assigned_project_title": None,
         }
     ]
 
