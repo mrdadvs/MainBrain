@@ -1,0 +1,99 @@
+# VRBE UI Overview (Current Phase)
+
+This document is a quick handoff for agents working on the current VRBE UI.
+
+## Goal of current phase
+
+Deliver a fast search-and-preview UI for characterized footage, while preserving the existing VideoDB backend/pipeline.
+
+Implemented scope:
+- VRBE tab with search filters and result grid
+- Inline clip playback (no modal/popout)
+- Pagination for large catalogs
+- Placeholder area reserved for future project editor
+
+Out of scope for this phase:
+- Project editing/scene editing flows
+- Manual characterization workflows
+- Drag/drop sequencing
+- Proxy generation logic
+
+## Runtime entry points
+
+- UI URL: `http://<host>:8502/vrbe/`
+- API base: `http://<host>:8502/api`
+- Main backend file: `apps/video_pipeline/api.py`
+- Frontend files: `apps/video_pipeline/vrbe_web/`
+- Service unit: `apps/video_pipeline/systemd/mainbrain-videodb-api.service`
+
+## Architecture (current)
+
+- FastAPI serves:
+  - JSON APIs (`/api/...`)
+  - Static VRBE UI (`/vrbe/...`)
+  - Thumbnail/proxy media routes
+- Frontend is a lightweight React app (no build pipeline required at runtime).
+- Data source is PostgreSQL (`videos`, `transcript_words`, `transcript_segments`, etc.).
+
+## Search behavior
+
+Frontend sends filters to `GET /api/vrbe/search`:
+- `query` (spoken/transcript terms)
+- `recorded_from`, `recorded_to`
+- `uploaded_from`, `uploaded_to`
+- `page`, `page_size`
+
+Backend result filtering currently includes only ready items:
+- `has_transcript = true`
+- `has_thumbs = true`
+- `thumbnail_path IS NOT NULL`
+- `duration_s IS NOT NULL`
+
+If `query` is provided:
+- Search matches `transcript_words.word`
+- Clip window is derived from min/max matched word timestamps
+- Transcript snippet is nearest matching segment (with fallback)
+
+If `query` is empty:
+- Uses the first transcript segment as card snippet
+- Clip defaults to start of video with capped preview window
+
+## Playback behavior
+
+- Card click swaps thumbnail to inline `<video>` in-place.
+- Only one card can be active at a time.
+- Playback seeks to `clip_start_s` after metadata load, then autoplay is attempted.
+- Playback URL is `proxy_url` from `/api/vrbe/videos/{video_id}/proxy`.
+
+## Media routes
+
+- `GET /api/vrbe/videos/{video_id}/thumbnail`
+  - Resolves local thumbnail first, then NAS path.
+- `GET /api/vrbe/videos/{video_id}/proxy`
+  - Requires `proxy_ready = true` and valid proxy path.
+  - Returns MP4 with range support headers.
+- Legacy/static thumbnail routes are also exposed (`/thumbnails/...`, `/thumbs/...`).
+
+## “Proxy pending / unavailable” meaning
+
+A result can appear in search while playback is disabled if:
+- `proxy_ready` is false, or
+- proxy path exists in DB but file is not currently reachable on disk/NAS.
+
+UI shows this as **Proxy pending** and disables play for that card.
+
+## Frontend notes
+
+- Main file: `vrbe_web/main.js`
+- Styling: `vrbe_web/styles.css` (dark, compact desktop layout)
+- Page size default: `24`
+- Tabs shown:
+  - VRBE (active)
+  - Manual Video Characterization (placeholder/disabled)
+
+## Safe extension points for next phase
+
+1. Add richer sort/filter options to `/api/vrbe/search`.
+2. Improve card metadata and transcript context display.
+3. Add virtualized/lazy grid rendering for very large pages.
+4. Implement project editor area under current reserved panel.
