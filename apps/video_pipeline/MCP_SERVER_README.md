@@ -63,6 +63,7 @@ Import/processing tools:
 - `list_import_sources`
 - `preview_import`
 - `execute_import`
+- `control_import_job`
 - `get_import_job`
 - `get_import_manifest`
 - `list_processing_jobs`
@@ -88,36 +89,53 @@ list_import_sources()
     device-123: /mnt/gopro (12 videos, 3400.5 MB)"
 ```
 
-### 2. `preview_import(source_id)`
+### 2. `preview_import(source_id, selected_relative_paths=None)`
 
-Preview what would be imported from a removable media device WITHOUT copying files.
+Preview incremental import candidates from removable media WITHOUT copying files.
 
 **Parameters:**
 - `source_id`: Device ID from `list_import_sources()`
+- `selected_relative_paths` (optional): explicit relative paths to preview
 
 **Response includes:**
-- Files to import (name, size)
-- Total size
+- Total videos on card
+- Metadata-identified previously imported files
+- New/ambiguous candidate files (name, timestamp when available)
+- Total bytes requiring import
 - NAS availability status
-- Destination directory (not created)
 
 **Important:** This is read-only - no files are copied.
 
 **Example:**
 ```
 preview_import("device-123")
-→ "Import Preview: device-123
-    Device: /mnt/gopro
-    NAS Available: ✅
-    Files: 12
-    Total Size: 3.32 GB
-    Files to import:
-    - GX011145.MP4 (214.5 MB)
-    - GX011146.MP4 (359.3 MB)
-    ..."
+→ {
+    "total_videos_on_card": 233,
+    "metadata_duplicates_identified": 232,
+    "new_or_ambiguous_candidates": 1,
+    "candidate_bytes_to_import": 178257920,
+    "candidates": [{ "relative_path": "DCIM/100GOPRO/GX020999.MP4", ... }]
+  }
 ```
 
-### 3. `list_processing_jobs(status=None)`
+### 3. `execute_import(source_id, project_id=None, auto_queue_characterization=True, selected_relative_paths=None)`
+
+Starts asynchronous verified import. By default it imports only preview candidates (new/ambiguous files), not metadata-known files.
+
+### 4. `control_import_job(import_job_id, action, reason=None)`
+
+Safely stops an import job without corrupting already copied files.
+
+**Parameters:**
+- `import_job_id`: ID returned by `execute_import`
+- `action`: `pause` or `cancel`
+- `reason` (optional)
+
+### 5. `get_import_job(import_job_id=None, import_id=None)`
+
+Returns import job status/progress plus preview summary data used when the job was created.
+
+### 6. `list_processing_jobs(status=None)`
 
 List processing jobs with progress.
 
@@ -145,7 +163,7 @@ list_processing_jobs("completed")
       Created: 2026-11-03T14:15:11..."
 ```
 
-### 4. `get_processing_job(job_id)`
+### 7. `get_processing_job(job_id)`
 
 Get detailed information about a specific job.
 
@@ -172,7 +190,7 @@ get_processing_job(28)
       Item #27: COMPLETED (Video #64)"
 ```
 
-### 5. `list_videos(project_id=None, review_status=None, limit=50)`
+### 8. `list_videos(project_id=None, review_status=None, limit=50)`
 
 Query VideoDB records.
 
@@ -398,22 +416,9 @@ All operations are queries only. Write operations will be added in a separate ph
 - ✅ Does not conflict with worker process
 
 ### Not Yet Implemented
-- ❌ Write operations (jobs, imports, modifications)
-- ❌ Persistent system service
 - ❌ Buzz integration
 - ❌ Authentication/authorization
 - ❌ WebSocket transport
-
-## Future Extensions
-
-Write operations will be added as separate tools with explicit confirmation:
-
-- `create_processing_job()` - Create job from import
-- `assign_video_to_project()` - Assign video to project
-- `update_video_classification()` - Update review status
-- `trigger_reprocessing()` - Reprocess video
-
-Each will require explicit authorization flags and confirmation tokens.
 
 ## Troubleshooting
 

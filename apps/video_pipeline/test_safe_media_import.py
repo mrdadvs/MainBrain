@@ -9,6 +9,7 @@ import unittest
 import tempfile
 import shutil
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch, MagicMock, mock_open
 import hashlib
@@ -195,6 +196,124 @@ class TestSafeMediaImporter(unittest.TestCase):
                 manifest = self.importer.preview_import("sdb1", project_id="sidewalk-chalk-3")
         
         self.assertEqual(manifest.project_id, "sidewalk-chalk-3")
+
+    def test_preview_import_metadata_screening(self):
+        """Metadata match skips known files and leaves ambiguous/new candidates."""
+        source_root = Path(self.temp_dir) / "source" / "DCIM"
+        source_root.mkdir(parents=True, exist_ok=True)
+
+        known = source_root / "GX010001.MP4"
+        ambiguous = source_root / "GX010002.MP4"
+        new_file = source_root / "GX010003.MP4"
+        known.write_bytes(b"k" * 16)
+        ambiguous.write_bytes(b"a" * 32)
+        new_file.write_bytes(b"n" * 64)
+
+        known_mtime = 1710000000
+        ambiguous_mtime = 1900000100
+        new_mtime = 1710000200
+        os.utime(known, (known_mtime, known_mtime))
+        os.utime(ambiguous, (ambiguous_mtime, ambiguous_mtime))
+        os.utime(new_file, (new_mtime, new_mtime))
+
+        existing_import = ImportManifest(
+            import_id="prev-import",
+            source_device_id="sda1",
+            source_mount_point=str(source_root.parent),
+            import_timestamp="2026-10-31T00:00:00Z",
+            source_total_files=2,
+            source_total_bytes=48,
+            files=[
+                ImportFileRecord(
+                    original_path="/old/GX010001.MP4",
+                    relative_path="DCIM/GX010001.MP4",
+                    dest_path="/mnt/nas/media/raw_media/prev-import/DCIM/GX010001.MP4",
+                    size_bytes=16,
+                    source_mtime_epoch=float(known_mtime),
+                    verified=True,
+                    status="completed",
+                    sha256="known-sha",
+                    sha256_dest="known-sha",
+                ),
+                ImportFileRecord(
+                    original_path="/old/GX010002.MP4",
+                    relative_path="DCIM/GX010002.MP4",
+                    dest_path="/mnt/nas/media/raw_media/prev-import/DCIM/GX010002.MP4",
+                    size_bytes=32,
+                    source_mtime_epoch=float(ambiguous_mtime - 77),
+                    verified=True,
+                    status="completed",
+                    sha256="amb-old-sha",
+                    sha256_dest="amb-old-sha",
+                ),
+            ],
+        )
+        self.importer._save_manifest(existing_import)
+
+        mock_device = RemovableDevice(
+            device_id="sdb1",
+            device_name="sdb1",
+            mount_point=str(source_root.parent),
+            volume_label="TEST",
+            filesystem_type="exfat",
+            total_video_files=3,
+            total_video_bytes=16 + 32 + 64,
+            video_files=[
+                VideoFile(str(known), 16, ".mp4"),
+                VideoFile(str(ambiguous), 32, ".mp4"),
+                VideoFile(str(new_file), 64, ".mp4"),
+            ],
+            discovery_time="2026-10-31T00:00:00Z",
+        )
+        with patch("safe_media_import.RemovableMediaDiscovery") as mock_discovery_class:
+            mock_discovery = MagicMock()
+            mock_discovery.discover.return_value = [mock_device]
+            mock_discovery_class.return_value = mock_discovery
+            manifest = self.importer.preview_import("sdb1")
+
+        self.assertEqual(manifest.source_total_files, 3)
+        self.assertEqual(manifest.metadata_duplicates_skipped, 1)
+        self.assertEqual(manifest.total_files, 2)
+        self.assertEqual(manifest.candidate_ambiguous, 1)
+        self.assertEqual(manifest.candidate_new, 1)
+        reasons = {f.relative_path: f.candidate_reason for f in manifest.files}
+        self.assertEqual(reasons["DCIM/GX010002.MP4"], "ambiguous")
+        self.assertEqual(reasons["DCIM/GX010003.MP4"], "new")
+
+    def test_preview_import_selected_relative_paths(self):
+        """Selected relative paths limit candidate list."""
+        source_root = Path(self.temp_dir) / "source" / "DCIM"
+        source_root.mkdir(parents=True, exist_ok=True)
+        f1 = source_root / "A.MP4"
+        f2 = source_root / "B.MP4"
+        f1.write_bytes(b"a")
+        f2.write_bytes(b"b")
+
+        mock_device = RemovableDevice(
+            device_id="sdb1",
+            device_name="sdb1",
+            mount_point=str(source_root.parent),
+            volume_label="TEST",
+            filesystem_type="exfat",
+            total_video_files=2,
+            total_video_bytes=2,
+            video_files=[
+                VideoFile(str(f1), 1, ".mp4"),
+                VideoFile(str(f2), 1, ".mp4"),
+            ],
+            discovery_time="2026-10-31T00:00:00Z",
+        )
+        with patch("safe_media_import.RemovableMediaDiscovery") as mock_discovery_class:
+            mock_discovery = MagicMock()
+            mock_discovery.discover.return_value = [mock_device]
+            mock_discovery_class.return_value = mock_discovery
+            manifest = self.importer.preview_import(
+                "sdb1",
+                selected_relative_paths=["DCIM/B.MP4"],
+            )
+
+        self.assertEqual(manifest.total_files, 1)
+        self.assertEqual(manifest.files[0].relative_path, "DCIM/B.MP4")
     
     def test_preview_import_device_not_found(self):
         """Test preview_import with invalid device ID."""

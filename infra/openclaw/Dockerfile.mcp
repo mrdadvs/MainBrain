@@ -50,6 +50,7 @@ COPY apps/video_pipeline/pipeline.py /app/pipeline.py
 COPY apps/video_pipeline/util_ffmpeg.py /app/util_ffmpeg.py
 COPY apps/video_pipeline/transcribe.py /app/transcribe.py
 COPY apps/video_pipeline/scenes.py /app/scenes.py
+COPY apps/video_pipeline/derived_media.py /app/derived_media.py
 
 # Set ownership and permissions (read-only)
 RUN chown -R videodb:videodb /app && chmod -R 550 /app

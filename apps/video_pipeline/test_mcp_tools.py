@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from mcp_server import (
     list_import_sources_impl,
     execute_import_impl,
+    control_import_job_impl,
     get_import_job_impl,
     list_processing_jobs_impl,
     list_videos_impl,
@@ -148,6 +149,7 @@ def test_get_import_job():
         duplicate_files=0,
         processing_job_id=None,
         last_error=None,
+        options={},
     )
     with patch("mcp_server.get_import_job", return_value=fake_job):
         result = get_import_job_impl(import_job_id=1)
@@ -160,6 +162,27 @@ def test_get_import_job():
     return True
 
 
+def test_control_import_job():
+    """Test pause/cancel import job wrapper."""
+    print("\n=== Testing control_import_job ===")
+    fake_job = SimpleNamespace(
+        id=2,
+        import_id="42178ff7-cc29-4764-a928-63de2d4d6c5b",
+        status="cancelled",
+        last_error="Cancelled by test",
+        updated_at=datetime.utcnow(),
+        finished_at=datetime.utcnow(),
+    )
+    with patch("mcp_server.request_import_job_action", return_value=fake_job):
+        result = control_import_job_impl(import_job_id=2, action="cancel", reason="Cancelled by test")
+    assert result is not None
+    assert not result.is_error
+    payload = json.loads(result.content[0].text)
+    assert payload["status"] == "cancelled"
+    print("✅ control_import_job returned cancellation payload")
+    return True
+
+
 def main():
     """Run all tests."""
     print("Starting MainBrain MCP Server Tool Tests")
@@ -169,6 +192,7 @@ def main():
         test_list_import_sources,
         test_execute_import,
         test_get_import_job,
+        test_control_import_job,
         test_list_processing_jobs,
         test_list_processing_jobs_with_status,
         test_list_processing_jobs_invalid_status,

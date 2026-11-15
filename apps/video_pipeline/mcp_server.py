@@ -26,6 +26,7 @@ from models import (
     TranscriptSegment, TranscriptWord, Clip
 )
 from removable_media_discovery import RemovableMediaDiscovery
+from safe_media_import import SafeMediaImporter
 from job_tracking import (
     verify_nas_mount,
     create_processing_job,
@@ -35,6 +36,7 @@ from import_jobs import (
     create_import_job,
     get_import_job,
     get_import_manifest,
+    request_import_job_action,
 )
 
 # Configure logging to stderr so stdout is reserved for MCP protocol
@@ -83,55 +85,49 @@ def list_import_sources_impl() -> CallToolResult:
         return create_text_result(f"Error discovering devices: {str(e)}", is_error=True)
 
 
-def preview_import_impl(source_id: str) -> CallToolResult:
+def preview_import_impl(
+    source_id: str,
+    selected_relative_paths: Optional[list[str]] = None,
+) -> CallToolResult:
     """Preview import operation (read-only)."""
     if not source_id:
         return create_text_result("Error: source_id required", is_error=True)
     
     try:
-        discovery = RemovableMediaDiscovery()
-        devices = discovery.discover()
-        device = next((d for d in devices if d.device_id == source_id), None)
-        
-        if not device:
-            return create_text_result(f"Device not found: {source_id}", is_error=True)
-        
-        # Check NAS
+        importer = SafeMediaImporter()
+        manifest = importer.preview_import(
+            source_id=source_id,
+            selected_relative_paths=selected_relative_paths,
+            check_duplicates=False,
+        )
         nas_mounted = verify_nas_mount()
-        
-        # Calculate preview
-        files_info = [
-            (Path(vf.path).name, vf.size_bytes / (1024 * 1024))
-            for vf in device.video_files
+
+        candidates = [
+            {
+                "relative_path": f.relative_path,
+                "filename": f.source_filename or Path(f.relative_path).name,
+                "size_bytes": f.size_bytes,
+                "recorded_at": f.source_mtime_iso,
+                "candidate_reason": f.candidate_reason,
+            }
+            for f in manifest.files
         ]
-        
-        label = device.volume_label or device.device_id
-        
-        result_lines = [
-            f"Import Preview: {source_id}",
-            "-" * 50,
-            f"Device: {label}",
-            f"Mount: {device.mount_point}",
-            f"NAS Available: {'✅' if nas_mounted else '❌'}",
-            "",
-            f"Files: {device.total_video_files}",
-            f"Total Size: {device.total_video_bytes / (1024**3):.2f} GB",
-            "",
-            "Files to import:",
-        ]
-        
-        for filename, size_mb in files_info[:10]:
-            result_lines.append(f"  - {filename} ({size_mb:.1f} MB)")
-        
-        if len(files_info) > 10:
-            result_lines.append("  ...")
-        
-        result_lines.extend([
-            "",
-            "Status: Read-only preview (no files copied)"
-        ])
-        
-        return create_text_result("\n".join(result_lines))
+        payload = {
+            "source_id": source_id,
+            "source_mount_point": manifest.source_mount_point,
+            "nas_available": nas_mounted,
+            "total_videos_on_card": manifest.source_total_files,
+            "total_bytes_on_card": manifest.source_total_bytes,
+            "metadata_duplicates_identified": manifest.metadata_duplicates_skipped,
+            "new_or_ambiguous_candidates": manifest.total_files,
+            "candidate_bytes_to_import": manifest.total_bytes,
+            "candidate_new": manifest.candidate_new,
+            "candidate_ambiguous": manifest.candidate_ambiguous,
+            "selected_relative_paths": selected_relative_paths or [],
+            "candidates": candidates,
+            "status": "Read-only preview (no files copied)",
+        }
+        return create_text_result(json.dumps(payload, indent=2))
     except Exception as e:
         logger.error(f"preview_import error: {e}", exc_info=True)
         return create_text_result(f"Error previewing import: {str(e)}", is_error=True)
@@ -141,6 +137,7 @@ def execute_import_impl(
     source_id: str,
     project_id: Optional[str] = None,
     auto_queue_characterization: bool = True,
+    selected_relative_paths: Optional[list[str]] = None,
 ) -> CallToolResult:
     """Create an asynchronous import job and return immediately."""
     if not source_id:
@@ -151,6 +148,7 @@ def execute_import_impl(
             source_id=source_id,
             project_id=project_id,
             queue_characterization=bool(auto_queue_characterization),
+            selected_relative_paths=selected_relative_paths,
         )
         payload = {
             "import_job_id": job.id,
@@ -161,11 +159,35 @@ def execute_import_impl(
             "total_bytes": job.total_bytes,
             "duplicate_files": job.duplicate_files,
             "auto_queue_characterization": job.queue_characterization,
+            "selected_relative_paths": selected_relative_paths or [],
         }
         return create_text_result(json.dumps(payload, indent=2))
     except Exception as e:
         logger.error(f"execute_import error: {e}", exc_info=True)
         return create_text_result(f"Error creating import job: {str(e)}", is_error=True)
+
+
+def control_import_job_impl(import_job_id: int, action: str, reason: Optional[str] = None) -> CallToolResult:
+    """Pause or cancel import jobs safely."""
+    if not isinstance(import_job_id, int):
+        return create_text_result("Error: import_job_id must be an integer", is_error=True)
+    if action not in {"pause", "cancel"}:
+        return create_text_result("Error: action must be 'pause' or 'cancel'", is_error=True)
+
+    try:
+        job = request_import_job_action(job_id=import_job_id, action=action, reason=reason)
+        payload = {
+            "import_job_id": job.id,
+            "import_id": job.import_id,
+            "status": job.status,
+            "last_error": job.last_error,
+            "updated_at": job.updated_at.isoformat() if job.updated_at else None,
+            "finished_at": job.finished_at.isoformat() if job.finished_at else None,
+        }
+        return create_text_result(json.dumps(payload, indent=2))
+    except Exception as e:
+        logger.error(f"control_import_job error: {e}", exc_info=True)
+        return create_text_result(f"Error controlling import job: {str(e)}", is_error=True)
 
 
 def get_import_job_impl(
@@ -181,10 +203,15 @@ def get_import_job_impl(
         if not job:
             return create_text_result("Import job not found", is_error=True)
 
-        pending_files = max(job.total_files - job.completed_files - job.failed_files, 0)
+        pending_files = max(
+            job.total_files - job.completed_files - job.failed_files - job.duplicate_files,
+            0,
+        )
         progress_pct = 0.0
         if job.total_files > 0:
-            progress_pct = (job.completed_files + job.failed_files) / job.total_files * 100
+            progress_pct = (
+                job.completed_files + job.failed_files + job.duplicate_files
+            ) / job.total_files * 100
 
         payload = {
             "import_job_id": job.id,
@@ -206,6 +233,7 @@ def get_import_job_impl(
             },
             "processing_job_id": job.processing_job_id,
             "last_error": job.last_error,
+            "preview": (job.options or {}).get("preview"),
         }
         return create_text_result(json.dumps(payload, indent=2))
     except Exception as e:
@@ -265,7 +293,7 @@ def list_processing_jobs_impl(status: Optional[str] = None) -> CallToolResult:
         query = session.query(ProcessingJob)
         
         if status:
-            if status not in ["pending", "running", "completed", "completed_with_errors", "failed"]:
+            if status not in ["pending", "running", "paused", "completed", "completed_with_errors", "failed", "cancelled"]:
                 session.close()
                 return create_text_result(f"Invalid status: {status}", is_error=True)
             query = query.filter_by(status=status)
@@ -538,14 +566,19 @@ TOOLS = [
     ),
     Tool(
         name="preview_import",
-        description="Preview import operation for a removable media source (read-only, does not copy)",
+        description="Preview incremental import with metadata duplicate screening (read-only)",
         inputSchema={
             "type": "object",
             "properties": {
                 "source_id": {
                     "type": "string",
                     "description": "Device ID from list_import_sources"
-                }
+                },
+                "selected_relative_paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional relative paths on source device to preview explicitly",
+                },
             },
             "required": ["source_id"]
         }
@@ -569,8 +602,36 @@ TOOLS = [
                     "description": "Queue characterization automatically after import",
                     "default": True,
                 },
+                "selected_relative_paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional explicit relative paths to import. If omitted, imports new/ambiguous candidates from metadata screening only.",
+                },
             },
             "required": ["source_id"]
+        }
+    ),
+    Tool(
+        name="control_import_job",
+        description="Pause or cancel an asynchronous import job safely",
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "import_job_id": {
+                    "type": "integer",
+                    "description": "Import job ID returned by execute_import",
+                },
+                "action": {
+                    "type": "string",
+                    "enum": ["pause", "cancel"],
+                    "description": "Control action to apply",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Optional operator reason",
+                },
+            },
+            "required": ["import_job_id", "action"]
         }
     ),
     Tool(
@@ -614,7 +675,7 @@ TOOLS = [
                 "status": {
                     "type": "string",
                     "description": "Filter by status",
-                    "enum": ["pending", "running", "completed", "completed_with_errors", "failed"]
+                    "enum": ["pending", "running", "paused", "completed", "completed_with_errors", "failed", "cancelled"]
                 }
             },
             "required": []
@@ -750,12 +811,22 @@ def setup_server(server: Server):
             if tool_name == "list_import_sources":
                 return list_import_sources_impl()
             elif tool_name == "preview_import":
-                return preview_import_impl(arguments.get("source_id", ""))
+                return preview_import_impl(
+                    arguments.get("source_id", ""),
+                    arguments.get("selected_relative_paths"),
+                )
             elif tool_name == "execute_import":
                 return execute_import_impl(
                     arguments.get("source_id", ""),
                     arguments.get("project_id"),
                     arguments.get("auto_queue_characterization", True),
+                    arguments.get("selected_relative_paths"),
+                )
+            elif tool_name == "control_import_job":
+                return control_import_job_impl(
+                    arguments.get("import_job_id"),
+                    arguments.get("action", ""),
+                    arguments.get("reason"),
                 )
             elif tool_name == "get_import_job":
                 return get_import_job_impl(

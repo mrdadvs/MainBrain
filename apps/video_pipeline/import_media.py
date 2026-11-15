@@ -42,11 +42,15 @@ def cmd_list_devices():
     return 0
 
 
-def cmd_preview(device_id: str, project_id: str = None):
+def cmd_preview(device_id: str, project_id: str = None, selected_relative_paths=None):
     """Preview an import operation."""
     try:
         importer = SafeMediaImporter()
-        manifest = importer.preview_import(device_id, project_id=project_id)
+        manifest = importer.preview_import(
+            device_id,
+            project_id=project_id,
+            selected_relative_paths=selected_relative_paths,
+        )
         
         print(f"\n✓ Import Preview")
         print(f"{'=' * 70}")
@@ -57,8 +61,10 @@ def cmd_preview(device_id: str, project_id: str = None):
         print(f"Destination:     /mnt/nas/media/raw_media/{manifest.import_id}/")
         print()
         
-        print(f"Files to Import:  {manifest.total_files}")
-        print(f"Total Size:       {manifest.total_bytes / (1024**3):.2f} GB ({manifest.total_bytes / (1024**2):.0f} MB)")
+        print(f"Videos on Card:    {manifest.source_total_files}")
+        print(f"Metadata Dups:     {manifest.metadata_duplicates_skipped}")
+        print(f"Candidates:        {manifest.total_files} (new={manifest.candidate_new}, ambiguous={manifest.candidate_ambiguous})")
+        print(f"Total Size:        {manifest.total_bytes / (1024**3):.2f} GB ({manifest.total_bytes / (1024**2):.0f} MB)")
         print()
         
         if manifest.files:
@@ -85,11 +91,11 @@ def cmd_preview(device_id: str, project_id: str = None):
         return 1
 
 
-def cmd_import(device_id: str, _token: str = ""):
+def cmd_import(device_id: str, _token: str = "", selected_relative_paths=None):
     """Execute import operation."""
     try:
         importer = SafeMediaImporter()
-        manifest = importer.preview_import(device_id)
+        manifest = importer.preview_import(device_id, selected_relative_paths=selected_relative_paths)
         
         print(f"\n⏳ Importing from {device_id}...")
         print(f"{'=' * 70}")
@@ -205,11 +211,23 @@ def main():
     preview_parser.add_argument("device_id", help="Device ID (from list command)")
     preview_parser.add_argument("-p", "--project", dest="project_id", 
                                help="Optional project ID for association")
+    preview_parser.add_argument(
+        "--select",
+        action="append",
+        default=[],
+        help="Relative path to import explicitly (repeat for multiple)",
+    )
     
     # import command
     import_parser = subparsers.add_parser("import", help="Execute import")
     import_parser.add_argument("device_id", help="Device ID")
     import_parser.add_argument("token", nargs="?", default="", help="Deprecated (ignored)")
+    import_parser.add_argument(
+        "--select",
+        action="append",
+        default=[],
+        help="Relative path to import explicitly (repeat for multiple)",
+    )
     
     # status command
     status_parser = subparsers.add_parser("status", help="Check import status")
@@ -224,9 +242,11 @@ def main():
     if args.command == "list":
         return cmd_list_devices()
     elif args.command == "preview":
-        return cmd_preview(args.device_id, args.project_id)
+        selected = args.select if args.select else None
+        return cmd_preview(args.device_id, args.project_id, selected_relative_paths=selected)
     elif args.command == "import":
-        return cmd_import(args.device_id, args.token)
+        selected = args.select if args.select else None
+        return cmd_import(args.device_id, args.token, selected_relative_paths=selected)
     elif args.command == "status":
         return cmd_status(args.import_id)
     elif args.command == "manifest":

@@ -49,11 +49,15 @@ class ImportFileRecord:
     relative_path: str  # Path relative to mount point (preserves camera structure)
     dest_path: str  # Full path on NAS
     size_bytes: int
+    source_filename: Optional[str] = None
+    source_mtime_epoch: Optional[float] = None
+    source_mtime_iso: Optional[str] = None
+    candidate_reason: str = "new"
     sha256: Optional[str] = None  # Source hash (compatibility field)
     sha256_source: Optional[str] = None  # Calculated after copy
     sha256_dest: Optional[str] = None  # Calculated on dest
-    verified: bool = False  # SHA256 match verified
-    status: str = "pending"  # pending, copying, completed, failed
+    verified: bool = False  # SHA256 match verified or metadata-verified duplicate
+    status: str = "pending"  # pending, copying, completed, skipped, failed
     error: Optional[str] = None
 
 
@@ -73,6 +77,8 @@ class ImportManifest:
     source_device_id: str  # From removable-media discovery
     source_mount_point: str
     import_timestamp: str  # ISO format
+    source_total_files: int = 0
+    source_total_bytes: int = 0
     project_id: Optional[str] = None  # Optional project association
     files: List[ImportFileRecord] = field(default_factory=list)
     duplicates: List[DuplicateRecord] = field(default_factory=list)
@@ -100,6 +106,18 @@ class ImportManifest:
     @property
     def duplicates_skipped(self) -> int:
         return len(self.duplicates)
+
+    @property
+    def metadata_duplicates_skipped(self) -> int:
+        return sum(1 for d in self.duplicates if d.reason == "metadata_match")
+
+    @property
+    def candidate_new(self) -> int:
+        return sum(1 for f in self.files if f.candidate_reason == "new")
+
+    @property
+    def candidate_ambiguous(self) -> int:
+        return sum(1 for f in self.files if f.candidate_reason == "ambiguous")
     
     def to_dict(self) -> Dict:
         """Serialize to dictionary for JSON storage."""
@@ -108,16 +126,23 @@ class ImportManifest:
             "source_device_id": self.source_device_id,
             "source_mount_point": self.source_mount_point,
             "import_timestamp": self.import_timestamp,
+            "source_total_files": self.source_total_files,
+            "source_total_bytes": self.source_total_bytes,
             "project_id": self.project_id,
             "files": [asdict(f) for f in self.files],
             "duplicates": [asdict(d) for d in self.duplicates],
             "summary": {
+                "source_total_files": self.source_total_files,
+                "source_total_bytes": self.source_total_bytes,
                 "total_files": self.total_files,
                 "total_bytes": self.total_bytes,
                 "files_completed": self.files_completed,
                 "files_failed": self.files_failed,
                 "files_pending": self.files_pending,
                 "duplicates_skipped": self.duplicates_skipped,
+                "metadata_duplicates_skipped": self.metadata_duplicates_skipped,
+                "candidate_new": self.candidate_new,
+                "candidate_ambiguous": self.candidate_ambiguous,
             }
         }
     
@@ -129,6 +154,8 @@ class ImportManifest:
             source_device_id=data["source_device_id"],
             source_mount_point=data["source_mount_point"],
             import_timestamp=data["import_timestamp"],
+            source_total_files=data.get("source_total_files", 0),
+            source_total_bytes=data.get("source_total_bytes", 0),
             project_id=data.get("project_id"),
             files=[ImportFileRecord(**f) for f in data.get("files", [])],
             duplicates=[DuplicateRecord(**d) for d in data.get("duplicates", [])],
@@ -152,6 +179,7 @@ class SafeMediaImporter:
         source_id: str,
         project_id: Optional[str] = None,
         check_duplicates: bool = False,
+        selected_relative_paths: Optional[List[str]] = None,
     ) -> ImportManifest:
         """
         Preview an import operation without copying anything.
@@ -182,13 +210,22 @@ class SafeMediaImporter:
             source_device_id=device.device_id,
             source_mount_point=device.mount_point,
             import_timestamp=datetime.utcnow().isoformat() + "Z",
+            source_total_files=device.total_video_files,
+            source_total_bytes=device.total_video_bytes,
             project_id=project_id,
         )
+        metadata_index, weak_metadata_index = self._build_existing_metadata_index(exclude_import_id=import_id)
+        selected_set = None
+        if selected_relative_paths:
+            selected_set = {self._normalize_rel_path(p) for p in selected_relative_paths}
+            if not selected_set:
+                raise ValueError("selected_relative_paths is empty after normalization")
         
         # Prepare destination directory
         dest_dir = NAS_BASE / import_id
         
         # Process each video file
+        available_relative_paths: set[str] = set()
         for video_file in device.video_files:
             # Calculate relative path (preserve camera directory structure)
             try:
@@ -196,16 +233,68 @@ class SafeMediaImporter:
             except ValueError:
                 # Should not happen, but handle gracefully
                 rel_path = Path(video_file.path).name
+            normalized_rel = self._normalize_rel_path(str(rel_path))
+            available_relative_paths.add(normalized_rel)
+            if selected_set is not None and normalized_rel not in selected_set:
+                continue
+
+            source_mtime_epoch = self._safe_get_mtime_epoch(Path(video_file.path))
+            source_mtime_iso = (
+                datetime.utcfromtimestamp(source_mtime_epoch).isoformat() + "Z"
+                if source_mtime_epoch is not None
+                else None
+            )
             
             dest_path = dest_dir / rel_path
+            metadata_key = self._metadata_key(
+                str(rel_path),
+                video_file.size_bytes,
+                source_mtime_epoch,
+            )
+            weak_key = self._weak_metadata_key(str(rel_path), video_file.size_bytes)
+            exact_metadata_match = metadata_index.get(metadata_key)
+            weak_matches = weak_metadata_index.get(weak_key, [])
+            candidate_reason = "new"
+            if exact_metadata_match:
+                candidate_reason = "metadata_match"
+            elif weak_matches:
+                legacy_metadata_match = False
+                if source_mtime_epoch is not None:
+                    for match in weak_matches:
+                        imported_at_epoch = match.get("import_timestamp_epoch")
+                        if imported_at_epoch is None:
+                            continue
+                        if source_mtime_epoch <= float(imported_at_epoch) + 2.0:
+                            legacy_metadata_match = True
+                            exact_metadata_match = match.get("dest_path")
+                            break
+                if legacy_metadata_match:
+                    candidate_reason = "metadata_match"
+                else:
+                    candidate_reason = "ambiguous"
             
             record = ImportFileRecord(
                 original_path=video_file.path,
                 relative_path=str(rel_path),
                 dest_path=str(dest_path),
                 size_bytes=video_file.size_bytes,
+                source_filename=Path(video_file.path).name,
+                source_mtime_epoch=source_mtime_epoch,
+                source_mtime_iso=source_mtime_iso,
+                candidate_reason=candidate_reason,
             )
-            
+
+            if candidate_reason == "metadata_match":
+                manifest.duplicates.append(
+                    DuplicateRecord(
+                        original_path=video_file.path,
+                        sha256="",
+                        existing_location=exact_metadata_match,
+                        reason="metadata_match",
+                    )
+                )
+                continue
+
             if check_duplicates:
                 dup = self._check_duplicate(video_file.path, video_file.size_bytes)
                 if dup:
@@ -213,6 +302,13 @@ class SafeMediaImporter:
                     continue
 
             manifest.files.append(record)
+
+        if selected_set is not None:
+            missing = sorted(selected_set - available_relative_paths)
+            if missing:
+                raise ValueError(
+                    f"Selected files are not on source device: {missing[:10]}"
+                )
         
         # Check available space on NAS
         available_space = self._get_available_space(dest_dir)
@@ -373,6 +469,108 @@ class SafeMediaImporter:
                         hash_index[file_hash] = existing_path
 
         return hash_index
+
+    def _build_existing_metadata_index(
+        self,
+        exclude_import_id: Optional[str] = None,
+    ) -> tuple[dict[tuple[str, int, int], str], dict[tuple[str, int], list[dict]]]:
+        """
+        Build metadata indexes from previously verified imported files.
+
+        Returns:
+            (exact_index, weak_index)
+              exact_index key: (relative_path, size_bytes, source_mtime_second)
+              weak_index key: (relative_path, size_bytes)
+        """
+        exact_index: dict[tuple[str, int, int], str] = {}
+        weak_index: dict[tuple[str, int], list[dict]] = {}
+        if not NAS_BASE.exists():
+            return exact_index, weak_index
+
+        for import_dir in NAS_BASE.iterdir():
+            if not import_dir.is_dir():
+                continue
+            if exclude_import_id and import_dir.name == exclude_import_id:
+                continue
+
+            manifest_path = import_dir / MANIFEST_FILENAME
+            if not manifest_path.exists():
+                continue
+            try:
+                with open(manifest_path) as f:
+                    manifest_data = json.load(f)
+            except (json.JSONDecodeError, IOError):
+                continue
+
+            import_timestamp_epoch = self._parse_timestamp_epoch(manifest_data.get("import_timestamp"))
+            for file_data in manifest_data.get("files", []):
+                if file_data.get("status") != "completed":
+                    continue
+                if not file_data.get("verified"):
+                    continue
+
+                relative_path = file_data.get("relative_path")
+                size_bytes = file_data.get("size_bytes")
+                dest_path = file_data.get("dest_path")
+                if relative_path is None or size_bytes is None or not dest_path:
+                    continue
+
+                weak_key = self._weak_metadata_key(relative_path, int(size_bytes))
+                weak_index.setdefault(weak_key, []).append(
+                    {
+                        "dest_path": dest_path,
+                        "source_mtime_epoch": file_data.get("source_mtime_epoch"),
+                        "import_timestamp_epoch": import_timestamp_epoch,
+                    }
+                )
+
+                source_mtime_epoch = file_data.get("source_mtime_epoch")
+                if source_mtime_epoch is None:
+                    dest_path_obj = Path(dest_path)
+                    if dest_path_obj.exists():
+                        source_mtime_epoch = self._safe_get_mtime_epoch(dest_path_obj)
+                if source_mtime_epoch is None:
+                    continue
+                exact_key = self._metadata_key(relative_path, int(size_bytes), source_mtime_epoch)
+                exact_index[exact_key] = dest_path
+
+        return exact_index, weak_index
+
+    def _normalize_rel_path(self, relative_path: str) -> str:
+        return relative_path.replace("\\", "/")
+
+    def _weak_metadata_key(self, relative_path: str, size_bytes: int) -> tuple[str, int]:
+        return (self._normalize_rel_path(relative_path), int(size_bytes))
+
+    def _metadata_key(
+        self,
+        relative_path: str,
+        size_bytes: int,
+        source_mtime_epoch: Optional[float],
+    ) -> tuple[str, int, int]:
+        if source_mtime_epoch is None:
+            # Distinct sentinel that can never match real timestamps.
+            return (self._normalize_rel_path(relative_path), int(size_bytes), -1)
+        return (
+            self._normalize_rel_path(relative_path),
+            int(size_bytes),
+            int(round(float(source_mtime_epoch))),
+        )
+
+    def _safe_get_mtime_epoch(self, path: Path) -> Optional[float]:
+        try:
+            return float(path.stat().st_mtime)
+        except (OSError, IOError):
+            return None
+
+    def _parse_timestamp_epoch(self, timestamp: Optional[str]) -> Optional[float]:
+        if not timestamp:
+            return None
+        try:
+            normalized = timestamp.replace("Z", "+00:00")
+            return datetime.fromisoformat(normalized).timestamp()
+        except ValueError:
+            return None
     
     def _check_duplicate(self, file_path: str, size_bytes: int) -> Optional[DuplicateRecord]:
         """

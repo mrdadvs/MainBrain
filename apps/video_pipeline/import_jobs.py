@@ -24,7 +24,7 @@ from job_tracking import create_processing_job
 
 logger = logging.getLogger(__name__)
 
-ACTIVE_IMPORT_STATUSES = {"pending", "running"}
+ACTIVE_IMPORT_STATUSES = {"pending", "running", "paused"}
 
 
 def _detach_import_job(db, job: ImportJob) -> ImportJob:
@@ -46,7 +46,7 @@ def _sync_job_counts(job: ImportJob, manifest: ImportManifest) -> None:
     job.total_bytes = manifest.total_bytes
     job.completed_files = manifest.files_completed
     job.failed_files = manifest.files_failed
-    job.duplicate_files = manifest.duplicates_skipped
+    job.duplicate_files = sum(1 for d in manifest.duplicates if d.reason != "metadata_match")
 
 
 def create_import_job(
@@ -54,6 +54,7 @@ def create_import_job(
     project_id: Optional[str] = None,
     queue_characterization: bool = True,
     processing_options: Optional[dict] = None,
+    selected_relative_paths: Optional[list[str]] = None,
 ) -> ImportJob:
     """Create an asynchronous import job and persist its initial manifest."""
     importer = SafeMediaImporter()
@@ -61,6 +62,7 @@ def create_import_job(
         source_id=source_id,
         project_id=project_id,
         check_duplicates=False,
+        selected_relative_paths=selected_relative_paths,
     )
     importer._save_manifest(manifest)
 
@@ -79,8 +81,17 @@ def create_import_job(
             )
 
         options: dict = {}
+        options["preview"] = {
+            "source_total_files": manifest.source_total_files,
+            "source_total_bytes": manifest.source_total_bytes,
+            "metadata_duplicates_skipped": manifest.metadata_duplicates_skipped,
+            "candidate_new": manifest.candidate_new,
+            "candidate_ambiguous": manifest.candidate_ambiguous,
+        }
         if processing_options:
             options["processing_options"] = processing_options
+        if selected_relative_paths:
+            options["selected_relative_paths"] = list(selected_relative_paths)
 
         job = ImportJob(
             import_id=manifest.import_id,
@@ -93,6 +104,47 @@ def create_import_job(
         )
         _sync_job_counts(job, manifest)
         db.add(job)
+        db.commit()
+        db.refresh(job)
+        return _detach_import_job(db, job)
+
+
+def request_import_job_action(
+    *,
+    job_id: int,
+    action: str,
+    reason: Optional[str] = None,
+) -> ImportJob:
+    """
+    Request pause/cancel for an import job.
+
+    Supported actions:
+      - "pause": pending/running -> paused
+      - "cancel": pending/running/paused -> cancelled
+    """
+    if action not in {"pause", "cancel"}:
+        raise ValueError(f"Unsupported action: {action}")
+
+    with SessionLocal() as db:
+        job = db.get(ImportJob, job_id)
+        if not job:
+            raise ValueError(f"Import job not found: {job_id}")
+
+        now = datetime.utcnow()
+        message = reason or f"Operator requested {action}"
+        if action == "pause":
+            if job.status not in {"pending", "running"}:
+                raise ValueError(f"Cannot pause job #{job_id} in status '{job.status}'")
+            job.status = "paused"
+            job.last_error = message
+        else:
+            if job.status in {"completed", "completed_with_errors", "failed", "cancelled"}:
+                raise ValueError(f"Cannot cancel job #{job_id} in status '{job.status}'")
+            job.status = "cancelled"
+            job.last_error = message
+            job.finished_at = now
+
+        job.updated_at = now
         db.commit()
         db.refresh(job)
         return _detach_import_job(db, job)
@@ -214,9 +266,20 @@ def process_import_job(import_job_id: int) -> None:
     source_device = _find_source_device(source_device_id)
     existing_hashes = importer._build_existing_hash_index(exclude_import_id=manifest.import_id)
 
+    requested_stop: Optional[str] = None
+    requested_reason: Optional[str] = None
     for record in manifest.files:
+        with SessionLocal() as db:
+            runtime_job = db.get(ImportJob, import_job_id)
+            if runtime_job and runtime_job.status in {"paused", "cancelled"}:
+                requested_stop = runtime_job.status
+                requested_reason = runtime_job.last_error
+                break
+
         dest_path = Path(record.dest_path)
         if record.status == "completed" and record.verified and dest_path.exists():
+            continue
+        if record.status == "skipped":
             continue
 
         record.original_path = str(Path(source_device.mount_point) / record.relative_path)
@@ -226,7 +289,7 @@ def process_import_job(import_job_id: int) -> None:
             record.dest_path = duplicate_location
             record.sha256_source = source_sha256
             record.sha256 = source_sha256
-            record.status = "completed"
+            record.status = "skipped"
             record.verified = True
             if not any(
                 dup.original_path == record.original_path and dup.sha256 == source_sha256
@@ -237,7 +300,7 @@ def process_import_job(import_job_id: int) -> None:
                         original_path=record.original_path,
                         sha256=source_sha256,
                         existing_location=duplicate_location,
-                        reason="exact_duplicate",
+                        reason="exact_duplicate_hash",
                     )
                 )
             importer._save_manifest(manifest)
@@ -251,6 +314,16 @@ def process_import_job(import_job_id: int) -> None:
             existing_hashes[record.sha256] = record.dest_path
         importer._save_manifest(manifest)
         _persist_manifest_progress(import_job_id=import_job_id, manifest=manifest, status="running")
+
+    if requested_stop:
+        importer._save_manifest(manifest)
+        _persist_manifest_progress(
+            import_job_id=import_job_id,
+            manifest=manifest,
+            status=requested_stop,
+            last_error=requested_reason,
+        )
+        return
 
     final_status = "completed"
     if manifest.files_failed:
