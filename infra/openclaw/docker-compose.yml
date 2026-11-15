@@ -151,6 +151,11 @@ services:
         bind:
           propagation: rslave
       - type: bind
+        source: /mnt/mainbrain_media
+        target: /mnt/mainbrain_media
+        bind:
+          propagation: rslave
+      - type: bind
         source: /media
         target: /media
         bind:

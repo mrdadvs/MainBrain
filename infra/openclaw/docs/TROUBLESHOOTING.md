@@ -226,3 +226,41 @@ PY'
 ```
 
 For hot-plug validation, unmount/remount the card on host, then rerun the two verification commands above without restarting `videodb-mcp`.
+
+---
+
+## 11) Characterization fails with read-only `/mnt/mainbrain_media`
+
+**Symptom**
+- Import succeeds.
+- Processing job fails during thumbnails/proxy generation with:
+  - `Read-only file system: '/mnt/mainbrain_media/derived/...`
+
+**Cause**
+- `videodb-mcp` had `/mnt` mounted read-only for removable-media safety but did not have an explicit writable bind for `/mnt/mainbrain_media`.
+- Derived-media pipeline writes local-first assets to `/mnt/mainbrain_media/derived/...` before verified NAS copies.
+
+**Fix**
+- Keep `/mnt` read-only bind for removable media behavior.
+- Add writable bind:
+  - `source: /mnt/mainbrain_media`
+  - `target: /mnt/mainbrain_media`
+  - `propagation: rslave`
+- Keep `/mnt/nas` writable bind unchanged.
+
+**Verify mount and writeability**
+```bash
+docker exec videodb-mcp python - <<'PY'
+from derived_media import validate_local_media_mount, LOCAL_MEDIA_MOUNT, LOCAL_THUMBS_ROOT, LOCAL_PROXIES_ROOT
+validate_local_media_mount()
+print("local_mount", LOCAL_MEDIA_MOUNT)
+print("thumbs_root", LOCAL_THUMBS_ROOT)
+print("proxies_root", LOCAL_PROXIES_ROOT)
+PY
+```
+
+**Safety checks**
+- SD/removable mounts remain read-only in container:
+  - `docker exec videodb-mcp sh -lc 'touch /mnt/gopro/.rw_test'` should fail.
+- Discovery remains functional:
+  - `list_import_sources` still lists removable devices.
