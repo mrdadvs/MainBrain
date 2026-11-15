@@ -6,7 +6,9 @@ from pathlib import Path
 
 from .animation_compositor import AnimationCompositor, AnimationParams, load_tracking_json
 from .grid_render import render_grid_overlay_video, render_grid_preview_image
+from .homography_smoothing import SmoothingConfig, smooth_tracking_homographies
 from .io import extract_frame, read_annotation
+from .io import write_json
 from .tracking import track_plane_in_video
 
 
@@ -152,6 +154,42 @@ def render_animation_entry() -> None:
         print(f"wrote transparent overlay -> {args.output_prores} alpha={has_alpha}")
 
 
+def smooth_tracking_entry() -> None:
+    parser = _base_parser("Smooth per-frame homographies using control-point temporal filtering.")
+    parser.add_argument("--input-tracking-json", required=True, type=Path)
+    parser.add_argument("--output-tracking-json", required=True, type=Path)
+    parser.add_argument("--window-size", type=int, default=5, help="Odd temporal window (e.g. 5,7,9)")
+    parser.add_argument(
+        "--method",
+        choices=["moving_average", "savitzky_golay"],
+        default="moving_average",
+    )
+    parser.add_argument("--sg-poly-order", type=int, default=2)
+    parser.add_argument("--grid-x-count", type=int, default=7)
+    parser.add_argument("--grid-y-count", type=int, default=11)
+    parser.add_argument("--discontinuity-threshold-px", type=float, default=35.0)
+    parser.add_argument("--min-segment-length", type=int, default=5)
+    args = parser.parse_args()
+
+    tracking = load_tracking_json(args.input_tracking_json)
+    cfg = SmoothingConfig(
+        window_size=args.window_size,
+        method=args.method,
+        sg_poly_order=args.sg_poly_order,
+        grid_x_count=args.grid_x_count,
+        grid_y_count=args.grid_y_count,
+        discontinuity_threshold_px=args.discontinuity_threshold_px,
+        min_segment_length=args.min_segment_length,
+    )
+    smoothed = smooth_tracking_homographies(tracking, cfg)
+    write_json(args.output_tracking_json, smoothed)
+    segs = smoothed["metadata"].get("smoothing", {}).get("segments", [])
+    print(
+        f"wrote smoothed tracking -> {args.output_tracking_json} "
+        f"method={args.method} window={args.window_size} segments={len(segs)}"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Planar tracking utilities")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -204,6 +242,17 @@ def main() -> None:
     p_anim.add_argument("--scale", default=1.0, type=float)
     p_anim.add_argument("--output-png-dir", type=Path, default=None)
     p_anim.add_argument("--output-prores", type=Path, default=None)
+
+    p_smooth = sub.add_parser("smooth-tracking", help="Temporal smoothing of tracking homographies")
+    p_smooth.add_argument("--input-tracking-json", required=True, type=Path)
+    p_smooth.add_argument("--output-tracking-json", required=True, type=Path)
+    p_smooth.add_argument("--window-size", type=int, default=5)
+    p_smooth.add_argument("--method", choices=["moving_average", "savitzky_golay"], default="moving_average")
+    p_smooth.add_argument("--sg-poly-order", type=int, default=2)
+    p_smooth.add_argument("--grid-x-count", type=int, default=7)
+    p_smooth.add_argument("--grid-y-count", type=int, default=11)
+    p_smooth.add_argument("--discontinuity-threshold-px", type=float, default=35.0)
+    p_smooth.add_argument("--min-segment-length", type=int, default=5)
 
     args = parser.parse_args()
     if args.cmd == "extract-frame":
@@ -271,5 +320,24 @@ def main() -> None:
             compositor.render_transparent_overlay_video(args.output_prores, png_sequence_dir=args.output_png_dir)
             has_alpha = compositor.verify_video_alpha(args.output_prores)
             print(f"wrote transparent overlay -> {args.output_prores} alpha={has_alpha}")
+        return
+    if args.cmd == "smooth-tracking":
+        tracking = load_tracking_json(args.input_tracking_json)
+        cfg = SmoothingConfig(
+            window_size=args.window_size,
+            method=args.method,
+            sg_poly_order=args.sg_poly_order,
+            grid_x_count=args.grid_x_count,
+            grid_y_count=args.grid_y_count,
+            discontinuity_threshold_px=args.discontinuity_threshold_px,
+            min_segment_length=args.min_segment_length,
+        )
+        smoothed = smooth_tracking_homographies(tracking, cfg)
+        write_json(args.output_tracking_json, smoothed)
+        segs = smoothed["metadata"].get("smoothing", {}).get("segments", [])
+        print(
+            f"wrote smoothed tracking -> {args.output_tracking_json} "
+            f"method={args.method} window={args.window_size} segments={len(segs)}"
+        )
         return
     raise ValueError(f"unknown command: {args.cmd}")

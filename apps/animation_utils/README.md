@@ -8,6 +8,7 @@ This package is independent from `video_pipeline` and exposes CLI tools for:
 2. tracking a planar surface through a video,
 3. rendering a perspective-correct diagnostic grid overlay.
 4. compositing module-provided RGBA animations onto tracked plane footage.
+5. temporally smoothing tracked homographies (optional post-process).
 
 ## Install
 
@@ -101,6 +102,31 @@ mb-plane-render-animation \
 ```
 
 `--output-prores` uses FFmpeg ProRes 4444 (`yuva444p10le`) and verifies alpha channel presence.
+
+### 6) Smooth tracked homographies (optional)
+
+Keeps raw tracking JSON untouched and writes a separate smoothed tracking JSON.
+
+```bash
+mb-plane-smooth-tracking \
+  --input-tracking-json ~/animation_work/sidewalk_grid_test/GX011383_tracking_frame180_720p.json \
+  --output-tracking-json ~/animation_work/sidewalk_grid_test/GX011383_tracking_frame180_720p_smooth_w5.json \
+  --window-size 5 \
+  --method moving_average
+```
+
+Savitzky–Golay example:
+
+```bash
+mb-plane-smooth-tracking \
+  --input-tracking-json tracking.json \
+  --output-tracking-json tracking_smooth_sg7.json \
+  --window-size 7 \
+  --method savitzky_golay \
+  --sg-poly-order 2
+```
+
+Smoothing is segment-aware and does not smooth across unreliable/discontinuous frame ranges.
 
 ## Output JSON
 

@@ -1,6 +1,7 @@
 # Animation compositor API
 
 `animation_utils.animation_compositor` provides reusable plane-space animation compositing.
+`animation_utils.homography_smoothing` provides optional temporal smoothing for tracked homographies.
 
 ## Animation interface
 
@@ -51,3 +52,18 @@ mb-plane-render-animation \
 
 For exports at source-native dimensions (for example 3840x2160 when tracking was 1280x720),
 use the Python API `output_size=(width,height)`. Homographies are scaled automatically.
+
+## Temporal smoothing API
+
+```python
+from animation_utils import SmoothingConfig, smooth_tracking_homographies
+
+cfg = SmoothingConfig(window_size=5, method="moving_average")
+smoothed_tracking = smooth_tracking_homographies(raw_tracking, cfg)
+```
+
+Methods:
+- `moving_average` (default)
+- `savitzky_golay` (with `sg_poly_order`, typically 2)
+
+Smoothing is done by projecting fixed plane control points into each frame, smoothing image-space point trajectories, then refitting per-frame homographies. Unreliable or discontinuous segments are isolated and not smoothed across.

@@ -24,6 +24,7 @@ mb-plane-track = "animation_utils.cli:track_plane_entry"
 mb-plane-render-grid = "animation_utils.cli:render_grid_entry"
 mb-plane-preview-grid = "animation_utils.cli:preview_grid_entry"
 mb-plane-render-animation = "animation_utils.cli:render_animation_entry"
+mb-plane-smooth-tracking = "animation_utils.cli:smooth_tracking_entry"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
