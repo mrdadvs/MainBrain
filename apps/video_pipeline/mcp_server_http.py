@@ -38,6 +38,13 @@ logger = logging.getLogger(__name__)
 HTTP_BIND = os.getenv("MCP_HTTP_BIND", "0.0.0.0")
 HTTP_PORT = int(os.getenv("MCP_HTTP_PORT", "9001"))
 MCP_HTTP_PATH = os.getenv("MCP_HTTP_PATH", "/mcp")
+ENABLE_BACKGROUND_WORKERS = os.getenv("MB_ENABLE_BACKGROUND_WORKERS", "0") == "1"
+WORKER_ROLE = os.getenv("MB_WORKER_ROLE", "api")
+PRIMARY_WORKER_ROLE = os.getenv("MB_PRIMARY_WORKER_ROLE", "primary")
+
+
+def should_run_background_workers() -> bool:
+    return ENABLE_BACKGROUND_WORKERS and WORKER_ROLE == PRIMARY_WORKER_ROLE
 
 
 def _normalize_path(path: str) -> str:
@@ -78,12 +85,23 @@ def create_app() -> Starlette:
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
         _check_database()
         logger.info("Database connection verified")
-        workers.start()
+        should_run_workers = should_run_background_workers()
+        if should_run_workers:
+            workers.start()
+            logger.info("Background workers enabled for role '%s'", WORKER_ROLE)
+        else:
+            logger.info(
+                "Background workers disabled (MB_ENABLE_BACKGROUND_WORKERS=%s, MB_WORKER_ROLE=%s, MB_PRIMARY_WORKER_ROLE=%s)",
+                int(ENABLE_BACKGROUND_WORKERS),
+                WORKER_ROLE,
+                PRIMARY_WORKER_ROLE,
+            )
         async with session_manager.run():
             try:
                 yield
             finally:
-                workers.stop()
+                if should_run_workers:
+                    workers.stop()
 
     return Starlette(
         routes=[

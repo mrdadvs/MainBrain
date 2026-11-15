@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 from dotenv import load_dotenv
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from db import SessionLocal
 from models import Video, Clip, TranscriptSegment, TranscriptWord
 from util_ffmpeg import (
@@ -138,7 +139,14 @@ def ingest_video(path: str, metadata_path: str | None = None) -> Video:
             has_audio_stream=has_audio
         )
         db.add(v)
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            existing = db.scalar(select(Video).where(Video.sha256 == sha))
+            if existing:
+                return existing
+            raise
         db.refresh(v)
         return v
 

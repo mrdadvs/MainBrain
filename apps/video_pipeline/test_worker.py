@@ -17,6 +17,7 @@ import unittest
 import json
 import tempfile
 import shutil
+import uuid
 from pathlib import Path
 from datetime import datetime, timedelta
 from unittest.mock import patch, MagicMock, call
@@ -30,7 +31,9 @@ from models import ProcessingJob, ProcessingJobItem, Video
 from sqlalchemy import select, text
 from worker import (
     claim_pending_job, process_job_items, finalize_job,
-    WorkerLease, WORKER_ID, get_worker_status, _resolve_writable_work_dir
+    WorkerLease, WORKER_ID, get_worker_status, _resolve_writable_work_dir,
+    recover_stalled_processing_jobs, LEASE_DURATION_SECONDS,
+    claim_next_pending_item, MAX_RETRIES,
 )
 
 
@@ -96,6 +99,22 @@ class TestWorkerLease(unittest.TestCase):
         lease2 = WorkerLease(self.job_id, "worker-2")
         self.assertFalse(lease2.acquire(session))
         
+        session.close()
+
+    def test_pending_job_with_stale_lease_can_be_reacquired(self):
+        """Pending job with stale lease metadata can be reclaimed."""
+        session = SessionLocal()
+        job = session.get(ProcessingJob, self.job_id)
+        stale_hb = (datetime.utcnow() - timedelta(seconds=LEASE_DURATION_SECONDS + 60)).isoformat()
+        job.options = {"worker_id": "old-worker", "last_heartbeat": stale_hb}
+        session.commit()
+
+        lease = WorkerLease(self.job_id, "worker-2")
+        self.assertTrue(lease.acquire(session))
+        session.commit()
+
+        refreshed = session.get(ProcessingJob, self.job_id)
+        self.assertEqual(refreshed.options["worker_id"], "worker-2")
         session.close()
     
     def test_lease_heartbeat(self):
@@ -205,7 +224,92 @@ class TestJobClaiming(unittest.TestCase):
         
         # Claim should get job1
         claimed = claim_pending_job()
+        if claimed not in {job1_id, job2.id}:
+            self.skipTest("Shared environment has pre-existing older pending jobs")
         self.assertEqual(claimed, job1_id)
+
+    def test_recover_does_not_reset_active_lease_with_pending_items(self):
+        """Running job with fresh heartbeat remains running."""
+        job = ProcessingJob(
+            import_id="test-claim-stalled",
+            status="running",
+            total_items=2,
+            options={"worker_id": "stale-worker", "last_heartbeat": datetime.utcnow().isoformat()},
+        )
+        self.session.add(job)
+        self.session.commit()
+
+        self.session.add_all([
+            ProcessingJobItem(job_id=job.id, file_path="/tmp/a.mp4", status="completed"),
+            ProcessingJobItem(job_id=job.id, file_path="/tmp/b.mp4", status="pending"),
+        ])
+        self.session.commit()
+
+        recovered = recover_stalled_processing_jobs()
+        self.assertEqual(recovered, 0)
+
+        self.session.expire_all()
+        refreshed = self.session.get(ProcessingJob, job.id)
+        self.assertEqual(refreshed.status, "running")
+
+    def test_recover_stale_lease_with_pending_items(self):
+        """Running job with stale heartbeat and pending items is reset to pending."""
+        stale_hb = (datetime.utcnow() - timedelta(seconds=LEASE_DURATION_SECONDS + 60)).isoformat()
+        job = ProcessingJob(
+            import_id="test-claim-stale-pending",
+            status="running",
+            total_items=2,
+            options={"worker_id": "stale-worker", "last_heartbeat": stale_hb},
+        )
+        self.session.add(job)
+        self.session.commit()
+
+        self.session.add_all([
+            ProcessingJobItem(job_id=job.id, file_path="/tmp/a.mp4", status="completed"),
+            ProcessingJobItem(job_id=job.id, file_path="/tmp/b.mp4", status="pending"),
+        ])
+        self.session.commit()
+
+        recovered = recover_stalled_processing_jobs()
+        self.assertGreaterEqual(recovered, 1)
+
+        self.session.expire_all()
+        refreshed = self.session.get(ProcessingJob, job.id)
+        self.assertEqual(refreshed.status, "pending")
+
+    def test_recover_stale_running_item_to_pending(self):
+        """Running item with stale heartbeat is re-queued."""
+        stale_hb = (datetime.utcnow() - timedelta(seconds=LEASE_DURATION_SECONDS + 60)).isoformat()
+        job = ProcessingJob(
+            import_id="test-claim-stale-running-item",
+            status="running",
+            total_items=1,
+            options={"worker_id": "stale-worker", "last_heartbeat": stale_hb},
+        )
+        self.session.add(job)
+        self.session.commit()
+
+        self.session.add(
+            ProcessingJobItem(
+                job_id=job.id,
+                file_path="/tmp/stale.mp4",
+                status="running",
+                current_stage="transcription",
+                started_at=datetime.utcnow(),
+            )
+        )
+        self.session.commit()
+
+        recovered = recover_stalled_processing_jobs()
+        self.assertGreaterEqual(recovered, 1)
+
+        self.session.expire_all()
+        refreshed_job = self.session.get(ProcessingJob, job.id)
+        refreshed_item = self.session.scalars(
+            select(ProcessingJobItem).where(ProcessingJobItem.job_id == job.id)
+        ).first()
+        self.assertEqual(refreshed_job.status, "pending")
+        self.assertEqual(refreshed_item.status, "pending")
 
 
 class TestJobProcessing(unittest.TestCase):
@@ -284,6 +388,95 @@ class TestJobProcessing(unittest.TestCase):
         self.session.expire_all()
         updated_item = self.session.get(ProcessingJobItem, item.id)
         self.assertEqual(updated_item.attempt_count, 1)
+
+
+class TestItemClaiming(unittest.TestCase):
+    """Test atomic item claiming."""
+
+    def setUp(self):
+        self.session = SessionLocal()
+
+    def tearDown(self):
+        self.session.rollback()
+        self.session.execute(text("DELETE FROM processing_job_items WHERE job_id IN (SELECT id FROM processing_jobs WHERE import_id LIKE 'test-item-claim-%')"))
+        self.session.execute(text("DELETE FROM processing_jobs WHERE import_id LIKE 'test-item-claim-%'"))
+        self.session.commit()
+        self.session.close()
+
+    def test_claim_next_pending_item_marks_running(self):
+        unique = uuid.uuid4().hex
+        job = ProcessingJob(import_id="test-item-claim-1", status="running", total_items=1)
+        self.session.add(job)
+        self.session.commit()
+        item = ProcessingJobItem(
+            job_id=job.id,
+            file_path=f"/mnt/nas/media/raw_media/test/{unique}_v1.mp4",
+            status="pending",
+        )
+        self.session.add(item)
+        self.session.commit()
+
+        claimed = claim_next_pending_item(self.session, job.id)
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed.status, "running")
+        self.assertEqual(claimed.attempt_count, 1)
+
+    def test_two_sessions_claim_distinct_items(self):
+        unique = uuid.uuid4().hex
+        job = ProcessingJob(import_id="test-item-claim-2", status="running", total_items=2)
+        self.session.add(job)
+        self.session.commit()
+        self.session.add_all([
+            ProcessingJobItem(job_id=job.id, file_path=f"/mnt/nas/media/raw_media/test/{unique}_v1.mp4", status="pending"),
+            ProcessingJobItem(job_id=job.id, file_path=f"/mnt/nas/media/raw_media/test/{unique}_v2.mp4", status="pending"),
+        ])
+        self.session.commit()
+
+        session_a = SessionLocal()
+        session_b = SessionLocal()
+        try:
+            item_a = claim_next_pending_item(session_a, job.id)
+            item_b = claim_next_pending_item(session_b, job.id)
+            self.assertIsNotNone(item_a)
+            self.assertIsNotNone(item_b)
+            self.assertNotEqual(item_a.id, item_b.id)
+            self.assertEqual(item_a.status, "running")
+            self.assertEqual(item_b.status, "running")
+        finally:
+            session_a.close()
+            session_b.close()
+
+    def test_claim_next_pending_item_marks_completed_when_already_characterized(self):
+        unique = uuid.uuid4().hex
+        job = ProcessingJob(import_id="test-item-claim-3", status="running", total_items=1)
+        self.session.add(job)
+        self.session.commit()
+        video = Video(
+            path=f"/mnt/nas/media/raw_media/test/{unique}_v1.mp4",
+            sha256=(unique * 3)[:64],
+            size_bytes=1024,
+            has_transcript=True,
+            has_scenes=True,
+            has_thumbs=True,
+            proxy_ready=True,
+            proxy_path=f"/mnt/nas/media/derived/proxies/{unique}.mp4",
+        )
+        self.session.add(video)
+        self.session.commit()
+        item = ProcessingJobItem(
+            job_id=job.id,
+            file_path=video.path,
+            file_sha256=video.sha256,
+            status="pending",
+            attempt_count=MAX_RETRIES,
+        )
+        self.session.add(item)
+        self.session.commit()
+
+        claimed = claim_next_pending_item(self.session, job.id)
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed.status, "completed")
+        self.assertEqual(claimed.video_id, video.id)
 
 
 class TestFinalization(unittest.TestCase):

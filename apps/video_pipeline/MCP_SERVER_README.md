@@ -24,6 +24,22 @@ python3 mcp_server.py
 
 The server uses stdio transport and will listen on stdin/stdout. Output will include MCP protocol messages.
 
+**HTTP mode background worker safety**
+
+`mcp_server_http.py` now gates background workers behind explicit role flags so
+API/test instances do not accidentally process characterization jobs.
+
+Set these environment variables only on the designated production worker
+instance:
+
+```bash
+MB_ENABLE_BACKGROUND_WORKERS=1
+MB_WORKER_ROLE=primary
+MB_PRIMARY_WORKER_ROLE=primary
+```
+
+Leave `MB_ENABLE_BACKGROUND_WORKERS=0` (default) on all non-worker instances.
+
 **For Claude Desktop (Mac/Windows):**
 
 Edit `~/.config/Claude/claude_desktop_config.json`:

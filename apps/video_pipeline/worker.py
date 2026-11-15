@@ -22,8 +22,7 @@ from typing import Optional
 import signal
 import traceback
 
-from sqlalchemy import select, text, and_
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import select, text
 
 # Add current directory to path
 sys.path.insert(0, os.path.dirname(__file__))
@@ -65,6 +64,15 @@ TEMP_WORK_DIR = _resolve_writable_work_dir(os.getenv('MB_WORK'))
 MAX_RETRIES = 3
 NAS_MOUNT_POINT = Path('/mnt/nas')
 NAS_MOUNT_SOURCE = '//192.168.1.3/media'
+
+
+def _parse_iso8601(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +189,7 @@ def signal_handler(signum, frame):
 
 def recover_stalled_processing_jobs() -> int:
     """
-    Recover processing jobs stuck in 'running' with no running items.
+    Recover processing jobs with stale leases or stale running items.
 
     Returns number of jobs transitioned out of stale state.
     """
@@ -189,7 +197,9 @@ def recover_stalled_processing_jobs() -> int:
     recovered = 0
     try:
         running_jobs = session.execute(
-            select(ProcessingJob).where(ProcessingJob.status == 'running')
+            select(ProcessingJob)
+            .where(ProcessingJob.status == 'running')
+            .with_for_update(skip_locked=True)
         ).scalars().all()
 
         for job in running_jobs:
@@ -204,59 +214,60 @@ def recover_stalled_processing_jobs() -> int:
             job.failed_items = failed
             job.skipped_items = skipped
 
-            if in_progress > 0:
-                heartbeat_raw = (job.options or {}).get('last_heartbeat')
-                heartbeat_stale = True
-                if heartbeat_raw:
-                    try:
-                        heartbeat_ts = datetime.fromisoformat(heartbeat_raw)
-                        heartbeat_stale = (datetime.utcnow() - heartbeat_ts).total_seconds() >= LEASE_DURATION_SECONDS
-                    except ValueError:
-                        heartbeat_stale = True
-                if heartbeat_stale:
-                    for item in items:
-                        if item.status != 'running':
-                            continue
-                        item.status = 'pending'
-                        item.current_stage = None
-                        item.error_message = "Recovered stale running item"
-                        item.started_at = None
-                        item.finished_at = None
-                    job.status = 'pending'
-                    recovered += 1
-                    logger.warning(
-                        "Recovered stale lease for job %s with %s running item(s)",
-                        job.id,
-                        in_progress,
-                    )
+            metadata = dict(job.options or {})
+            worker_id = metadata.get('worker_id')
+            heartbeat_ts = _parse_iso8601(metadata.get('last_heartbeat'))
+            lease_stale = (
+                not worker_id
+                or not heartbeat_ts
+                or (datetime.utcnow() - heartbeat_ts).total_seconds() >= LEASE_DURATION_SECONDS
+            )
+
+            if not lease_stale:
                 continue
 
-            metadata = dict(job.options or {})
+            if in_progress > 0:
+                for item in items:
+                    if item.status != 'running':
+                        continue
+                    item.status = 'pending'
+                    item.current_stage = None
+                    item.error_message = "Recovered stale running item"
+                    item.started_at = None
+                    item.finished_at = None
+                pending = sum(1 for item in items if item.status == 'pending')
+                logger.warning(
+                    "Recovered stale running items for job %s (%s item(s))",
+                    job.id,
+                    in_progress,
+                )
+                recovered += 1
+
+            if pending > 0:
+                job.status = 'pending'
+                job.finished_at = None
+                recovered += 1
+                logger.warning(
+                    "Recovered stalled processing job %s: %s pending item(s)",
+                    job.id,
+                    pending,
+                )
+            else:
+                # No pending/running items: normalize terminal status.
+                if failed == 0:
+                    job.status = 'completed'
+                elif completed == 0:
+                    job.status = 'failed'
+                else:
+                    job.status = 'completed_with_errors'
+                job.finished_at = datetime.utcnow()
+                recovered += 1
+
             metadata = {
                 k: v for k, v in metadata.items()
                 if k not in ['worker_id', 'worker_acquired_at', 'last_heartbeat']
             }
             job.options = metadata or None
-
-            if pending > 0:
-                job.status = 'pending'
-                recovered += 1
-                logger.warning(
-                    "Recovered stalled processing job %s: %s pending item(s) and no running items",
-                    job.id,
-                    pending,
-                )
-                continue
-
-            # No pending/running items: normalize terminal status.
-            if failed == 0:
-                job.status = 'completed'
-            elif completed == 0:
-                job.status = 'failed'
-            else:
-                job.status = 'completed_with_errors'
-            job.finished_at = datetime.utcnow()
-            recovered += 1
 
         session.commit()
         return recovered
@@ -312,6 +323,71 @@ def claim_pending_job() -> Optional[int]:
         raise
 
 
+def claim_next_pending_item(session, job_id: int) -> Optional[ProcessingJobItem]:
+    """
+    Atomically claim one pending item for a running job.
+
+    Returned item is either:
+      - status='running': claimed for active processing in this worker
+      - status='failed': item hit max retries and was terminally failed
+    """
+    item = session.execute(
+        select(ProcessingJobItem)
+        .where(ProcessingJobItem.job_id == job_id)
+        .where(ProcessingJobItem.status == 'pending')
+        .order_by(ProcessingJobItem.id)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    ).scalar_one_or_none()
+
+    if not item:
+        return None
+
+    existing_video = None
+    if item.file_sha256:
+        existing_video = session.scalar(select(Video).where(Video.sha256 == item.file_sha256))
+    if not existing_video:
+        existing_video = session.scalar(select(Video).where(Video.path == item.file_path))
+
+    if (
+        existing_video
+        and existing_video.has_transcript
+        and existing_video.has_scenes
+        and existing_video.has_thumbs
+        and existing_video.proxy_ready
+        and existing_video.proxy_path
+    ):
+        item.video_id = existing_video.id
+        item.status = 'completed'
+        item.current_stage = None
+        item.error_message = "Already fully characterized"
+        item.finished_at = datetime.utcnow()
+        session.commit()
+        session.refresh(item)
+        return item
+
+    if item.attempt_count >= MAX_RETRIES:
+        item.status = 'failed'
+        item.error_message = (
+            item.error_message
+            or f'Max retries reached ({item.attempt_count}/{MAX_RETRIES})'
+        )
+        item.finished_at = datetime.utcnow()
+        session.commit()
+        session.refresh(item)
+        return item
+
+    item.status = 'running'
+    item.current_stage = 'metadata'
+    item.attempt_count += 1
+    item.started_at = datetime.utcnow()
+    item.finished_at = None
+    item.error_message = None
+    session.commit()
+    session.refresh(item)
+    return item
+
+
 def process_job_items(job_id: int, max_items: Optional[int] = None) -> tuple[int, int, int]:
     """
     Process pending items in a job.
@@ -344,43 +420,41 @@ def process_job_items(job_id: int, max_items: Optional[int] = None) -> tuple[int
         session.commit()
 
     try:
-        items = session.execute(
+        pending_count = session.execute(
             select(ProcessingJobItem)
             .where(ProcessingJobItem.job_id == job_id)
             .where(ProcessingJobItem.status == 'pending')
         ).scalars().all()
-        
-        logger.info(f"Processing {len(items)} items in job {job_id}")
+
+        logger.info(f"Processing {len(pending_count)} items in job {job_id}")
         if max_items:
             logger.info(f"Max items limit: {max_items}")
-        
-        for item in items:
-            # Check max_items limit
+
+        while True:
             if max_items and items_processed >= max_items:
                 logger.info(f"Reached max items limit ({max_items}), stopping")
                 break
-            
-            items_processed += 1
-            
-            try:
-                if item.attempt_count >= MAX_RETRIES:
-                    item.status = 'failed'
-                    item.error_message = (
-                        item.error_message
-                        or f'Max retries reached ({item.attempt_count}/{MAX_RETRIES})'
-                    )
-                    item.finished_at = datetime.utcnow()
-                    failed += 1
-                    session.commit()
-                    refresh_job_counts()
-                    continue
 
-                # Update heartbeat every HEARTBEAT_INTERVAL_SECONDS
-                if lease.last_heartbeat and \
-                   (datetime.utcnow() - lease.last_heartbeat).total_seconds() > HEARTBEAT_INTERVAL_SECONDS:
-                    lease.heartbeat(session)
-                    session.commit()
-                
+            # Update heartbeat every HEARTBEAT_INTERVAL_SECONDS
+            if lease.last_heartbeat and \
+               (datetime.utcnow() - lease.last_heartbeat).total_seconds() > HEARTBEAT_INTERVAL_SECONDS:
+                if not lease.heartbeat(session):
+                    logger.warning("Lost lease while processing job %s; stopping", job_id)
+                    break
+                session.commit()
+
+            item = claim_next_pending_item(session, job_id)
+            if item is None:
+                break
+
+            if item.status == 'failed':
+                failed += 1
+                refresh_job_counts()
+                continue
+
+            items_processed += 1
+
+            try:
                 # Verify NAS is still mounted
                 if not verify_nas_mount():
                     logger.error("NAS disconnected during processing")
@@ -398,7 +472,6 @@ def process_job_items(job_id: int, max_items: Optional[int] = None) -> tuple[int
                     logger.error(f"Video not found: {item.file_path}")
                     item.status = 'failed'
                     item.error_message = f'File not found: {video_path}'
-                    item.attempt_count += 1
                     item.finished_at = datetime.utcnow()
                     failed += 1
                     session.commit()
@@ -442,7 +515,6 @@ def process_job_items(job_id: int, max_items: Optional[int] = None) -> tuple[int
                     logger.error(f"Video outside verified import: {video_path}")
                     item.status = 'failed'
                     item.error_message = 'Video outside verified import directory'
-                    item.attempt_count += 1
                     item.finished_at = datetime.utcnow()
                     failed += 1
                     session.commit()
@@ -451,14 +523,7 @@ def process_job_items(job_id: int, max_items: Optional[int] = None) -> tuple[int
                 # Process the video
                 try:
                     logger.info(f"Processing item {item.id}: {video_path.name}")
-                    
-                    # Update stage
-                    item.status = 'running'
-                    item.current_stage = 'metadata'
-                    item.attempt_count += 1
-                    item.started_at = datetime.utcnow()
-                    session.commit()
-                    
+
                     # Process using existing pipeline
                     video_record = process_one(str(video_path))
                     
@@ -533,11 +598,14 @@ def finalize_job(job_id: int, completed: int, failed: int, skipped: int):
         db_failed = sum(1 for item in all_items if item.status == 'failed')
         db_skipped = sum(1 for item in all_items if item.status == 'skipped')
         db_pending = sum(1 for item in all_items if item.status == 'pending')
+        db_running = sum(1 for item in all_items if item.status == 'running')
         
         total_items = len(all_items)
         
-        logger.info(f"Job {job_id} finalization: completed={db_completed}, failed={db_failed}, "
-                   f"skipped={db_skipped}, pending={db_pending}, total={total_items}")
+        logger.info(
+            f"Job {job_id} finalization: completed={db_completed}, failed={db_failed}, "
+            f"skipped={db_skipped}, pending={db_pending}, running={db_running}, total={total_items}"
+        )
         
         # Update job with actual database counts
         job.completed_items = db_completed
@@ -545,10 +613,13 @@ def finalize_job(job_id: int, completed: int, failed: int, skipped: int):
         job.skipped_items = db_skipped
         
         # Determine job status based on item states
-        if db_pending > 0:
+        if db_pending > 0 or db_running > 0:
             # Items still pending - job is resumable
             job.status = 'pending'
-            logger.info(f"Job {job_id} marked 'pending': {db_pending} items remain unprocessed")
+            logger.info(
+                f"Job {job_id} marked 'pending': "
+                f"{db_pending} pending, {db_running} running items remain unprocessed"
+            )
         elif db_failed == 0:
             # All items terminal, no failures
             job.status = 'completed'

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import uuid
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -57,14 +58,17 @@ def copy_verified(src: Path, dst: Path) -> None:
     if not src.exists() or not src.is_file():
         raise RuntimeError(f"Source asset missing: {src}")
     ensure_parent(dst)
-    tmp = dst.with_suffix(dst.suffix + ".tmp")
-    shutil.copy2(src, tmp)
-    src_size = src.stat().st_size
-    dst_size = tmp.stat().st_size
-    if src_size != dst_size:
-        tmp.unlink(missing_ok=True)
-        raise RuntimeError(f"Copy verification failed for {src} -> {dst}: size mismatch")
-    tmp.replace(dst)
+    tmp = dst.with_name(f".{dst.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        shutil.copy2(src, tmp)
+        src_size = src.stat().st_size
+        dst_size = tmp.stat().st_size
+        if src_size != dst_size:
+            raise RuntimeError(f"Copy verification failed for {src} -> {dst}: size mismatch")
+        tmp.replace(dst)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
 
 
 def enforce_local_proxy_capacity(db: Session) -> int:
