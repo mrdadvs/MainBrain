@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 from pathlib import Path
 
+from .animation_compositor import AnimationCompositor, AnimationParams, load_tracking_json
 from .grid_render import render_grid_overlay_video, render_grid_preview_image
 from .io import extract_frame, read_annotation
 from .tracking import track_plane_in_video
@@ -86,6 +88,70 @@ def render_grid_entry() -> None:
     print(f"wrote diagnostic video -> {args.output_video}")
 
 
+def _load_render_fn(module_path: Path, symbol: str):
+    spec = importlib.util.spec_from_file_location("user_animation_module", module_path)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"failed to load module: {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if not hasattr(module, symbol):
+        raise ValueError(f"module {module_path} has no symbol '{symbol}'")
+    fn = getattr(module, symbol)
+    if not callable(fn):
+        raise ValueError(f"symbol '{symbol}' is not callable")
+    return fn
+
+
+def render_animation_entry() -> None:
+    parser = _base_parser("Render a module-provided RGBA animation onto tracked plane footage.")
+    parser.add_argument("--input", required=True, type=Path, help="Input video path")
+    parser.add_argument("--tracking-json", required=True, type=Path, help="Tracking JSON path")
+    parser.add_argument("--animation-module", required=True, type=Path, help="Path to .py animation module")
+    parser.add_argument("--animation-symbol", default="render_frame", help="Callable symbol name")
+    parser.add_argument("--output-video", required=True, type=Path, help="Output composited preview video")
+    parser.add_argument("--plane-x", required=True, type=float)
+    parser.add_argument("--plane-y", required=True, type=float)
+    parser.add_argument("--plane-width", required=True, type=float)
+    parser.add_argument("--plane-height", required=True, type=float)
+    parser.add_argument("--duration-seconds", required=True, type=float)
+    parser.add_argument("--render-width", default=1280, type=int)
+    parser.add_argument("--render-height", default=720, type=int)
+    parser.add_argument("--scale", default=1.0, type=float)
+    parser.add_argument("--output-png-dir", type=Path, default=None)
+    parser.add_argument("--output-prores", type=Path, default=None)
+    args = parser.parse_args()
+
+    render_fn = _load_render_fn(args.animation_module, args.animation_symbol)
+    tracking = load_tracking_json(args.tracking_json)
+    compositor = AnimationCompositor(
+        render_frame_fn=render_fn,
+        params=AnimationParams(
+            plane_x=args.plane_x,
+            plane_y=args.plane_y,
+            plane_width=args.plane_width,
+            plane_height=args.plane_height,
+            duration_seconds=args.duration_seconds,
+            render_width=args.render_width,
+            render_height=args.render_height,
+        ),
+        tracking_data=tracking,
+    )
+    compositor.render_composite_video(args.input, args.output_video, scale=args.scale)
+    print(f"wrote composited preview -> {args.output_video}")
+
+    png_dir = args.output_png_dir
+    if png_dir is not None:
+        compositor.render_transparent_png_sequence(png_dir, scale=args.scale)
+        print(f"wrote transparent PNG sequence -> {png_dir}")
+
+    if args.output_prores is not None:
+        if png_dir is None:
+            raise ValueError("--output-prores requires --output-png-dir")
+        compositor.render_transparent_overlay_video(args.output_prores, png_sequence_dir=png_dir)
+        has_alpha = compositor.verify_video_alpha(args.output_prores)
+        print(f"wrote transparent overlay -> {args.output_prores} alpha={has_alpha}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Planar tracking utilities")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -121,6 +187,23 @@ def main() -> None:
     p_render.add_argument("--grid-y-min", type=float, default=-1.0)
     p_render.add_argument("--grid-y-max", type=float, default=3.0)
     p_render.add_argument("--grid-spacing", type=float, default=0.25)
+
+    p_anim = sub.add_parser("render-animation", help="Render module animation onto tracked plane")
+    p_anim.add_argument("--input", required=True, type=Path)
+    p_anim.add_argument("--tracking-json", required=True, type=Path)
+    p_anim.add_argument("--animation-module", required=True, type=Path)
+    p_anim.add_argument("--animation-symbol", default="render_frame")
+    p_anim.add_argument("--output-video", required=True, type=Path)
+    p_anim.add_argument("--plane-x", required=True, type=float)
+    p_anim.add_argument("--plane-y", required=True, type=float)
+    p_anim.add_argument("--plane-width", required=True, type=float)
+    p_anim.add_argument("--plane-height", required=True, type=float)
+    p_anim.add_argument("--duration-seconds", required=True, type=float)
+    p_anim.add_argument("--render-width", default=1280, type=int)
+    p_anim.add_argument("--render-height", default=720, type=int)
+    p_anim.add_argument("--scale", default=1.0, type=float)
+    p_anim.add_argument("--output-png-dir", type=Path, default=None)
+    p_anim.add_argument("--output-prores", type=Path, default=None)
 
     args = parser.parse_args()
     if args.cmd == "extract-frame":
@@ -160,5 +243,33 @@ def main() -> None:
             grid_spacing=args.grid_spacing,
         )
         print(f"wrote diagnostic video -> {args.output_video}")
+        return
+    if args.cmd == "render-animation":
+        render_fn = _load_render_fn(args.animation_module, args.animation_symbol)
+        tracking = load_tracking_json(args.tracking_json)
+        compositor = AnimationCompositor(
+            render_frame_fn=render_fn,
+            params=AnimationParams(
+                plane_x=args.plane_x,
+                plane_y=args.plane_y,
+                plane_width=args.plane_width,
+                plane_height=args.plane_height,
+                duration_seconds=args.duration_seconds,
+                render_width=args.render_width,
+                render_height=args.render_height,
+            ),
+            tracking_data=tracking,
+        )
+        compositor.render_composite_video(args.input, args.output_video, scale=args.scale)
+        print(f"wrote composited preview -> {args.output_video}")
+        if args.output_png_dir is not None:
+            compositor.render_transparent_png_sequence(args.output_png_dir, scale=args.scale)
+            print(f"wrote transparent PNG sequence -> {args.output_png_dir}")
+        if args.output_prores is not None:
+            if args.output_png_dir is None:
+                raise ValueError("--output-prores requires --output-png-dir")
+            compositor.render_transparent_overlay_video(args.output_prores, png_sequence_dir=args.output_png_dir)
+            has_alpha = compositor.verify_video_alpha(args.output_prores)
+            print(f"wrote transparent overlay -> {args.output_prores} alpha={has_alpha}")
         return
     raise ValueError(f"unknown command: {args.cmd}")

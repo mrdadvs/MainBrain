@@ -12,9 +12,6 @@ from animation_utils.animation_compositor import (
     AnimationParams,
     _project_plane_image,
 )
-from animation_utils.io import read_tracking_result
-
-
 @pytest.fixture
 def dummy_tracking_data() -> dict:
     """Create minimal valid tracking data for testing."""
@@ -74,6 +71,23 @@ def test_project_plane_image_identity():
     assert np.any(projected[:, :, 0] > 200)  # R channel has red values
 
 
+def test_project_plane_image_rejects_singularity():
+    """Projection should safely return empty frame on singular homography."""
+    plane_img = np.zeros((64, 64, 4), dtype=np.uint8)
+    plane_img[:, :] = [255, 255, 255, 255]
+    # Third row drives w close to zero -> invalid perspective projection.
+    bad_h = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1e6, 1e6, 1e-12]], dtype=np.float32)
+    projected = _project_plane_image(
+        plane_img,
+        plane_bounds=(0.0, 0.0, 1.0, 1.0),
+        homography=bad_h,
+        frame_width=128,
+        frame_height=96,
+    )
+    assert projected.shape == (96, 128, 4)
+    assert int(projected[:, :, 3].max()) == 0
+
+
 def test_alpha_blending_preservation():
     """Verify alpha channel is preserved through compositing."""
     params = AnimationParams(
@@ -89,34 +103,26 @@ def test_alpha_blending_preservation():
     # Animator: semi-transparent red
     render_fn = solid_color_animator((255, 0, 0), alpha=128)
     
-    tracking = {
-        "metadata": {"frame_count": 1, "frame_width": 320, "frame_height": 240, "fps": 30.0},
-        "frames": [
-            {
-                "frame_index": 0,
-                "homography_plane_to_image": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
-                "confidence": {"reliable": True},
-            }
-        ],
-    }
-    
-    compositor = AnimationCompositor(render_fn, params, tracking)
-    
     # Create a white background frame
     bg_frame = np.ones((240, 320, 3), dtype=np.uint8) * 255  # White
-    
+
     # Composite semi-transparent red over white
     from animation_utils.animation_compositor import composite_animation_onto_frame
-    
+
     animation_rgba = render_fn(0.0, 320, 240)
-    result = composite_animation_onto_frame(bg_frame, animation_rgba, params, np.eye(3, dtype=np.float32))
-    
-    # Result should be pink-ish (blend of red and white)
+    # Map plane unit square to whole frame to avoid tiny-corner overlap.
+    plane_to_image = np.array(
+        [[320.0, 0.0, 0.0], [0.0, 240.0, 0.0], [0.0, 0.0, 1.0]],
+        dtype=np.float32,
+    )
+    result = composite_animation_onto_frame(bg_frame, animation_rgba, params, plane_to_image)
+
     assert result.shape == (240, 320, 3)
-    # Check that blending occurred (result is between red and white)
-    assert np.all(result[:, :, 2] > 100)  # Blue channel increased from red
-    assert np.all(result[:, :, 0] > 200)  # Red channel still high
-    assert np.all(result[:, :, 1] > 100)  # Green channel increased
+    center = result[120, 160]  # BGR
+    # Semi-transparent red over white -> B and G reduced, R remains high.
+    assert int(center[2]) > 200
+    assert int(center[1]) < 255
+    assert int(center[0]) < 255
 
 
 def test_png_sequence_export_preserves_alpha():

@@ -7,6 +7,7 @@ This package is independent from `video_pipeline` and exposes CLI tools for:
 1. extracting an annotation frame,
 2. tracking a planar surface through a video,
 3. rendering a perspective-correct diagnostic grid overlay.
+4. compositing module-provided RGBA animations onto tracked plane footage.
 
 ## Install
 
@@ -74,6 +75,32 @@ mb-plane-preview-grid \
   --grid-y-min -1.0 --grid-y-max 8.0 \
   --grid-spacing 0.5
 ```
+
+### 5) Render generic RGBA animation module onto tracked plane
+
+Animation module interface:
+
+```python
+def render_frame(time_seconds: float, width: int, height: int) -> np.ndarray:
+    # return RGBA uint8 image (height, width, 4)
+```
+
+CLI:
+
+```bash
+mb-plane-render-animation \
+  --input ~/animation_work/sidewalk_grid_test/GX011383_720p.mp4 \
+  --tracking-json ~/animation_work/sidewalk_grid_test/GX011383_tracking_frame180_720p.json \
+  --animation-module ~/animation_work/sidewalk_grid_test/my_animation.py \
+  --animation-symbol render_frame \
+  --output-video ~/animation_work/sidewalk_grid_test/animation_preview.mp4 \
+  --plane-x 0.15 --plane-y -0.3 --plane-width 0.7 --plane-height 1.8 \
+  --duration-seconds 13.38 --render-width 1280 --render-height 720 \
+  --output-png-dir ~/animation_work/sidewalk_grid_test/animation_frames \
+  --output-prores ~/animation_work/sidewalk_grid_test/animation_overlay_prores4444.mov
+```
+
+`--output-prores` uses FFmpeg ProRes 4444 (`yuva444p10le`) and verifies alpha channel presence.
 
 ## Output JSON
 
