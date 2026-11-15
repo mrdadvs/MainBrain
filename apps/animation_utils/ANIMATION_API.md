@@ -23,8 +23,8 @@ The module should be deterministic for the same inputs.
 
 `AnimationCompositor`:
 
-- `render_composite_video(input_video, output_video, scale=1.0)`
-- `render_transparent_png_sequence(output_dir, scale=1.0)`
+- `render_composite_video(input_video, output_video, scale=1.0, output_size=None)`
+- `render_transparent_png_sequence(output_dir, scale=1.0, output_size=None)`
 - `render_transparent_overlay_video(output_video, png_sequence_dir, codec="prores_4444")`
 - `verify_video_alpha(video_path) -> bool`
 - `render_topdown_preview(output_image, frame_time_sec=0.0, background="transparent"|"checkerboard")`
@@ -48,3 +48,6 @@ mb-plane-render-animation \
 ```
 
 `--output-prores` requires `--output-png-dir` and encodes ProRes 4444 with alpha (`yuva444p10le`).
+
+For exports at source-native dimensions (for example 3840x2160 when tracking was 1280x720),
+use the Python API `output_size=(width,height)`. Homographies are scaled automatically.

@@ -328,5 +328,42 @@ def test_timing_matches_video_fps():
             assert abs(t - expected) < 0.001, f"Frame {i}: got {t}, expected {expected}"
 
 
+def test_projected_frame_scales_to_output_resolution():
+    """Homographies from tracking resolution should scale to larger output resolutions."""
+    params = AnimationParams(
+        plane_x=0.0,
+        plane_y=0.0,
+        plane_width=1.0,
+        plane_height=1.0,
+        duration_seconds=1.0,
+        render_width=64,
+        render_height=64,
+    )
+
+    def opaque_animator(time_sec: float, w: int, h: int) -> np.ndarray:
+        frame = np.zeros((h, w, 4), dtype=np.uint8)
+        frame[:, :] = [255, 255, 255, 255]
+        return frame
+
+    # Tracking done at 100x50. Identity maps unit plane to [0,1] px space in this synthetic setup.
+    tracking = {
+        "metadata": {"frame_count": 1, "frame_width": 100, "frame_height": 50, "fps": 30.0},
+        "frames": [
+            {
+                "frame_index": 0,
+                "homography_plane_to_image": [[100, 0, 0], [0, 50, 0], [0, 0, 1]],
+                "confidence": {"reliable": True},
+            }
+        ],
+    }
+    compositor = AnimationCompositor(opaque_animator, params, tracking)
+    projected = compositor.render_projected_rgba_frame(0, output_width=400, output_height=200)
+    assert projected.shape == (200, 400, 4)
+    # Non-zero alpha should survive scaling and occupy most of frame.
+    alpha = projected[:, :, 3]
+    assert int(alpha.max()) == 255
+    assert float(np.count_nonzero(alpha)) > 0.8 * (400 * 200)
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

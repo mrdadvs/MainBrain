@@ -160,12 +160,46 @@ class AnimationCompositor:
         self.frame_records = tracking_data.get("frames", [])
         if not self.frame_records:
             raise ValueError("tracking_data must contain non-empty 'frames'")
+        self.tracking_width = int(self.metadata.get("frame_width", 0))
+        self.tracking_height = int(self.metadata.get("frame_height", 0))
 
     def _render_time(self, frame_idx: int, fps: float) -> float:
         t = frame_idx / fps
         return min(t, self.params.duration_seconds)
 
-    def render_composite_video(self, input_video: Path, output_video: Path, scale: float = 1.0) -> Path:
+    def _scaled_homography(self, homography: np.ndarray, output_width: int, output_height: int) -> np.ndarray:
+        if self.tracking_width <= 0 or self.tracking_height <= 0:
+            return homography
+        sx = float(output_width) / float(self.tracking_width)
+        sy = float(output_height) / float(self.tracking_height)
+        if abs(sx - 1.0) < 1e-9 and abs(sy - 1.0) < 1e-9:
+            return homography
+        scale = np.array([[sx, 0.0, 0.0], [0.0, sy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float32)
+        return scale @ homography
+
+    def render_projected_rgba_frame(self, frame_idx: int, output_width: int, output_height: int) -> np.ndarray:
+        if frame_idx < 0 or frame_idx >= len(self.frame_records):
+            raise ValueError(f"frame_idx out of range: {frame_idx}")
+        fps = float(self.metadata.get("fps", 30.0))
+        time_sec = self._render_time(frame_idx, fps)
+        animation_rgba = self.render_frame_fn(time_sec, self.params.render_width, self.params.render_height)
+        raw_h = np.asarray(self.frame_records[frame_idx]["homography_plane_to_image"], dtype=np.float32)
+        homography = self._scaled_homography(raw_h, output_width, output_height)
+        plane_bounds = (
+            self.params.plane_x,
+            self.params.plane_y,
+            self.params.plane_x + self.params.plane_width,
+            self.params.plane_y + self.params.plane_height,
+        )
+        return _project_plane_image(animation_rgba, plane_bounds, homography, output_width, output_height)
+
+    def render_composite_video(
+        self,
+        input_video: Path,
+        output_video: Path,
+        scale: float = 1.0,
+        output_size: tuple[int, int] | None = None,
+    ) -> Path:
         cap = cv2.VideoCapture(str(input_video))
         if not cap.isOpened():
             raise ValueError(f"failed to open video: {input_video}")
@@ -174,8 +208,11 @@ class AnimationCompositor:
             fps = float(self.metadata.get("fps", 30.0))
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        out_width = max(1, int(round(width * scale)))
-        out_height = max(1, int(round(height * scale)))
+        if output_size is not None:
+            out_width, out_height = output_size
+        else:
+            out_width = max(1, int(round(width * scale)))
+            out_height = max(1, int(round(height * scale)))
 
         output_video.parent.mkdir(parents=True, exist_ok=True)
         writer = cv2.VideoWriter(
@@ -199,7 +236,8 @@ class AnimationCompositor:
                 time_sec, self.params.render_width, self.params.render_height
             )
             rec = self.frame_records[frame_idx]
-            homography = np.asarray(rec["homography_plane_to_image"], dtype=np.float32)
+            raw_h = np.asarray(rec["homography_plane_to_image"], dtype=np.float32)
+            homography = self._scaled_homography(raw_h, width, height)
             composited = composite_animation_onto_frame(
                 video_frame, animation_rgba, self.params, homography
             )
@@ -212,11 +250,19 @@ class AnimationCompositor:
         writer.release()
         return output_video
 
-    def render_transparent_png_sequence(self, output_dir: Path, scale: float = 1.0) -> Path:
+    def render_transparent_png_sequence(
+        self,
+        output_dir: Path,
+        scale: float = 1.0,
+        output_size: tuple[int, int] | None = None,
+    ) -> Path:
         fps = self.metadata.get("fps", 30.0)
         frame_count = self.metadata.get("frame_count", len(self.frame_records))
-        out_width = max(1, int(round(self.metadata.get("frame_width", 1280) * scale)))
-        out_height = max(1, int(round(self.metadata.get("frame_height", 720) * scale)))
+        if output_size is not None:
+            out_width, out_height = output_size
+        else:
+            out_width = max(1, int(round(self.metadata.get("frame_width", 1280) * scale)))
+            out_height = max(1, int(round(self.metadata.get("frame_height", 720) * scale)))
         output_dir.mkdir(parents=True, exist_ok=True)
 
         for frame_idx in range(min(frame_count, len(self.frame_records))):
@@ -225,7 +271,8 @@ class AnimationCompositor:
                 time_sec, self.params.render_width, self.params.render_height
             )
             rec = self.frame_records[frame_idx]
-            homography = np.asarray(rec["homography_plane_to_image"], dtype=np.float32)
+            raw_h = np.asarray(rec["homography_plane_to_image"], dtype=np.float32)
+            homography = self._scaled_homography(raw_h, out_width, out_height)
             plane_bounds = (
                 self.params.plane_x,
                 self.params.plane_y,
