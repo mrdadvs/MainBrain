@@ -9,6 +9,7 @@ Exposes operations for:
 """
 
 import logging
+import re
 import sys
 import json
 from typing import Optional
@@ -22,7 +23,7 @@ from mcp.types import (
 
 from db import SessionLocal
 from models import (
-    Video, ProcessingJob, ProcessingJobItem,
+    Video, Project, ProcessingJob, ProcessingJobItem,
     TranscriptSegment, TranscriptWord, Clip
 )
 from removable_media_discovery import RemovableMediaDiscovery
@@ -369,6 +370,32 @@ def get_processing_job_impl(job_id: int) -> CallToolResult:
         return create_text_result(f"Error getting job: {str(e)}", is_error=True)
 
 
+def _normalize_title(title: str) -> str:
+    """Same normalization as the project_id backfill migration (lowercase, letters and digits only)."""
+    return re.sub(r"[^a-z0-9]", "", title.lower())
+
+
+def _resolve_project_id(session, project_ref: str) -> Optional[int]:
+    """Resolve a project filter to projects.id.
+
+    Accepts a numeric projects.id or a project title. Titles match on the
+    normalized form, so legacy tags such as 'digital_sky_light' resolve to
+    'Digital Skylight'. Returns None when nothing matches and raises
+    ValueError when a title matches more than one project.
+    """
+    ref = project_ref.strip()
+    if ref.isdigit() and session.query(Project.id).filter(Project.id == int(ref)).first():
+        return int(ref)
+
+    key = _normalize_title(ref)
+    if not key:
+        return None
+    matches = [p.id for p in session.query(Project).all() if _normalize_title(p.title) == key]
+    if len(matches) > 1:
+        raise ValueError(f"Project '{project_ref}' is ambiguous (ids: {matches})")
+    return matches[0] if matches else None
+
+
 def list_videos_impl(
     project_id: Optional[str] = None,
     review_status: Optional[str] = None,
@@ -388,7 +415,11 @@ def list_videos_impl(
         
         # Apply filters
         if project_id:
-            query = query.filter_by(project_title=project_id)
+            project_pk = _resolve_project_id(session, project_id)
+            if project_pk is None:
+                session.close()
+                return create_text_result("No videos found")
+            query = query.filter(Video.project_id == project_pk)
         
         if review_status:
             query = query.filter_by(review_status=review_status)
@@ -408,7 +439,8 @@ def list_videos_impl(
                 f"  Audio: {audio_status} | Transcript: {v.has_transcript} | "
                 f"Scenes: {v.has_scenes} | Thumbs: {v.has_thumbs}"
             )
-            result_lines.append(f"  Review: {v.review_status} | Project: {v.project_title or 'Unassigned'}")
+            project_name = v.project.title if v.project else 'Unassigned'
+            result_lines.append(f"  Review: {v.review_status} | Project: {project_name}")
         
         session.close()
         return create_text_result("\n".join(result_lines))
@@ -535,7 +567,7 @@ def get_video_details_impl(video_id: int) -> CallToolResult:
             "",
             "Classification:",
             f"  Review Status: {video.review_status}",
-            f"  Project: {video.project_title or 'Unassigned'}",
+            f"  Project: {video.project.title if video.project else 'Unassigned'}",
             "",
             "Thumbnails:",
             f"  Poster: /mnt/nas/media/derived/thumbs/{video.sha256}/poster.jpg",
@@ -738,7 +770,7 @@ TOOLS = [
         inputSchema={
             "type": "object",
             "properties": {
-                "project_id": {"type": "string", "description": "Filter by project ID"},
+                "project_id": {"type": "string", "description": "Filter by project ID (numeric projects.id) or project title"},
                 "review_status": {
                     "type": "string",
                     "description": "Filter by review status",

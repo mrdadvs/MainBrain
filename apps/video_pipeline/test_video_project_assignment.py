@@ -35,10 +35,10 @@ def conn(monkeypatch):
 
 def _make_video(conn) -> int:
     return conn.execute(text("""
-        INSERT INTO videos (path, sha256, size_bytes, duration_s, has_transcript, has_scenes,
-                            has_thumbs, thumbnail_path, proxy_ready, transcript_reason,
-                            review_status, ingested_at, created_time)
-        VALUES (:path, :sha, 1000, 10.0, true, false, true, '/tmp/thumb.jpg', false,
+        INSERT INTO videos (path, sha256, size_bytes, duration_s, width, height, fps,
+                            has_transcript, has_scenes, has_thumbs, thumbnail_path, proxy_ready,
+                            transcript_reason, review_status, ingested_at, created_time)
+        VALUES (:path, :sha, 1000, 10.0, 1920, 1080, 30.0, true, false, true, '/tmp/thumb.jpg', false,
                 'transcribed', 'unassigned', now(), now())
         RETURNING id
     """), {
