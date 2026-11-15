@@ -57,7 +57,9 @@ mb-plane-track \
 mb-plane-render-grid \
   --input ~/animation_work/sidewalk.mp4 \
   --tracking-json ~/animation_work/sidewalk_tracking.json \
-  --output-video ~/animation_work/sidewalk_grid.mp4
+  --output-video ~/animation_work/sidewalk_grid.mp4 \
+  --grid-x-min 0.0 --grid-x-max 1.0 \
+  --grid-y-min -6.0 --grid-y-max 2.0
 ```
 
 ### 4) Render a single-frame grid preview
