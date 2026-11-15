@@ -14,7 +14,7 @@ def ensure_parent_dir(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
 
 
-def extract_frame(video_path: Path, output_path: Path, frame_index: int = 0) -> Path:
+def read_frame(video_path: Path, frame_index: int = 0) -> np.ndarray:
     if frame_index < 0:
         raise ValueError("frame_index must be >= 0")
     cap = cv2.VideoCapture(str(video_path))
@@ -25,6 +25,11 @@ def extract_frame(video_path: Path, output_path: Path, frame_index: int = 0) -> 
     cap.release()
     if not ok or frame is None:
         raise ValueError(f"failed to read frame {frame_index} from {video_path}")
+    return frame
+
+
+def extract_frame(video_path: Path, output_path: Path, frame_index: int = 0) -> Path:
+    frame = read_frame(video_path, frame_index=frame_index)
     ensure_parent_dir(output_path)
     if not cv2.imwrite(str(output_path), frame):
         raise ValueError(f"failed to write frame image: {output_path}")

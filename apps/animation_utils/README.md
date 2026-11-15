@@ -47,7 +47,8 @@ mb-plane-extract-frame \
 mb-plane-track \
   --input ~/animation_work/sidewalk.mp4 \
   --annotation ~/animation_work/sidewalk_annotation.json \
-  --output-json ~/animation_work/sidewalk_tracking.json
+  --output-json ~/animation_work/sidewalk_tracking.json \
+  --reference-frame-index 180
 ```
 
 ### 3) Render diagnostic grid overlay
@@ -57,6 +58,19 @@ mb-plane-render-grid \
   --input ~/animation_work/sidewalk.mp4 \
   --tracking-json ~/animation_work/sidewalk_tracking.json \
   --output-video ~/animation_work/sidewalk_grid.mp4
+```
+
+### 4) Render a single-frame grid preview
+
+```bash
+mb-plane-preview-grid \
+  --input ~/animation_work/sidewalk.mp4 \
+  --annotation ~/animation_work/sidewalk_annotation.json \
+  --frame-index 180 \
+  --output-image ~/animation_work/sidewalk_grid_preview.png \
+  --grid-x-min -1.5 --grid-x-max 6.0 \
+  --grid-y-min -1.0 --grid-y-max 8.0 \
+  --grid-spacing 0.5
 ```
 
 ## Output JSON

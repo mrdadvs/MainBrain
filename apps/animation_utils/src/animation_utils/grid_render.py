@@ -5,7 +5,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .io import iter_video_frames, read_tracking_result
+from .io import iter_video_frames, read_frame, read_tracking_result
+from .types import Annotation
 
 
 def _draw_grid(
@@ -56,6 +57,30 @@ def _draw_grid(
                 )
 
     return rendered
+
+
+def render_grid_preview_image(
+    input_video: Path,
+    annotation: Annotation,
+    output_image: Path,
+    frame_index: int = 0,
+    grid_extent: tuple[float, float, float, float] = (-1.0, 3.0, -1.0, 3.0),
+    grid_spacing: float = 0.25,
+) -> Path:
+    frame = read_frame(input_video, frame_index=frame_index)
+    plane_rect = np.asarray([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=np.float32)
+    homography = cv2.getPerspectiveTransform(plane_rect, annotation.plane_corners_px.astype(np.float32))
+    rendered = _draw_grid(
+        frame=frame,
+        homography=homography,
+        extent=grid_extent,
+        spacing=grid_spacing,
+        reliable=True,
+    )
+    output_image.parent.mkdir(parents=True, exist_ok=True)
+    if not cv2.imwrite(str(output_image), rendered):
+        raise ValueError(f"failed to write grid preview image: {output_image}")
+    return output_image
 
 
 def render_grid_overlay_video(

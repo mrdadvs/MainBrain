@@ -6,7 +6,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from animation_utils.grid_render import render_grid_overlay_video
+from animation_utils.grid_render import render_grid_overlay_video, render_grid_preview_image
 from animation_utils.io import extract_frame, read_annotation
 from animation_utils.tracking import track_plane_in_video, track_plane_on_frames
 from animation_utils.types import Annotation
@@ -78,6 +78,31 @@ def test_track_plane_on_synthetic_frames() -> None:
     assert np.median(errors) < 6.0
 
 
+def test_track_plane_with_mid_reference_frame() -> None:
+    frames, true_h, _ = _warp_frames(num_frames=24)
+    ref_idx = 12
+    # true_h already maps plane to image; derive annotation corners from reference homography.
+    plane_corners = cv2.perspectiveTransform(
+        np.array([[[0.0, 0.0]], [[1.0, 0.0]], [[1.0, 1.0]], [[0.0, 1.0]]], dtype=np.float32),
+        true_h[ref_idx],
+    ).reshape(-1, 2)
+    ann = Annotation(plane_corners_px=plane_corners, surface_polygon_px=None)
+    result = track_plane_on_frames(frames, ann, reference_frame_index=ref_idx)
+    assert result["metadata"]["reference_frame_index"] == ref_idx
+    assert len(result["frames"]) == len(frames)
+    assert result["frames"][ref_idx]["confidence"]["status"] == "reference_frame"
+
+    sample_plane = np.array([[0.2, 0.2], [0.5, 0.5], [0.8, 0.8], [0.2, 0.8]], dtype=np.float32)
+    errors: list[float] = []
+    for i, record in enumerate(result["frames"]):
+        est_h = np.asarray(record["homography_plane_to_image"], dtype=np.float32)
+        gt_h = true_h[i]
+        est_pts = cv2.perspectiveTransform(sample_plane.reshape(-1, 1, 2), est_h).reshape(-1, 2)
+        gt_pts = cv2.perspectiveTransform(sample_plane.reshape(-1, 1, 2), gt_h).reshape(-1, 2)
+        errors.append(float(np.linalg.norm(est_pts - gt_pts, axis=1).mean()))
+    assert np.median(errors) < 8.0
+
+
 def test_end_to_end_video_tracking_and_render(tmp_path: Path) -> None:
     frames, _, first_quad = _warp_frames(num_frames=16)
     video_path = tmp_path / "synthetic.mp4"
@@ -108,3 +133,8 @@ def test_end_to_end_video_tracking_and_render(tmp_path: Path) -> None:
     render_grid_overlay_video(video_path, out_json, out_grid)
     assert out_grid.exists()
     assert out_grid.stat().st_size > 0
+
+    preview_path = tmp_path / "preview.png"
+    render_grid_preview_image(video_path, ann, preview_path, frame_index=8)
+    assert preview_path.exists()
+    assert preview_path.stat().st_size > 0
