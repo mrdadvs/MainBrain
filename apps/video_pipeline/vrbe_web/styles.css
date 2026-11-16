@@ -202,10 +202,6 @@ body {
   width: 100%;
 }
 
-.mc-body.multi {
-  grid-template-columns: minmax(200px, 1fr) minmax(0, 1.5fr);
-}
-
 .mc-assign {
   display: grid;
   gap: 6px;
@@ -308,18 +304,21 @@ body {
   margin: 0;
   padding-left: 16px;
   font-size: 12px;
-  max-height: 56px;
+  max-height: 96px;
   overflow-y: auto;
+}
+
+.mc-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  min-height: 96px;
 }
 
 .mc-empty {
   color: var(--muted);
   font-size: 12px;
-}
-
-.panel-footer .pagination {
-  margin-top: 0;
-  flex: 0 0 auto;
 }
 
 .field {
@@ -545,12 +544,21 @@ button.compact {
   color: #f0c36d;
 }
 
-.pagination {
-  margin-top: 12px;
+/* Sentinel below the results: triggers the next batch and shows loading/end/error state. */
+.results-footer {
+  min-height: 36px;
+  padding: 10px 0;
   display: flex;
-  justify-content: center;
-  gap: 8px;
   align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.results-footer button.secondary {
+  padding: 3px 10px;
+  font-size: 12px;
 }
 
 .field select,
@@ -864,8 +872,7 @@ button.clip-remove {
 }
 
 @media (max-width: 900px) {
-  .search-columns,
-  .mc-body {
+  .search-columns {
     grid-template-columns: minmax(0, 1fr);
   }
 }

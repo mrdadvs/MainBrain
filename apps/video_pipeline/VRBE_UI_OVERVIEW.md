@@ -9,12 +9,12 @@ Deliver a fast search-and-preview UI for characterized footage, while preserving
 Implemented scope:
 - VRBE tab with search filters and result grid
 - Inline clip playback (no modal/popout)
-- Pagination for large catalogs
+- Infinite scrolling through search results in batches of 24 (no visible page controls)
 - Project Design tab: select a project, edit scenes (autosave to PostgreSQL), show per-scene clip counts
 - Project Design scene tabs: one horizontal tab per scene in sort order. The active scene's title, script, notes, and clips appear below the tabs. The `+` tab at the end creates a scene and selects it. Scenes are deleted after confirmation, and the neighboring scene is selected.
 - Project Design clip grid per scene: VRBE-sized thumbnails with metadata below (filename, timecodes, duration, A/B-roll, note); click to play the proxy inline from `start_s` (stops at `end_s`); remove a scene clip (association only)
 - Drag-and-drop reordering of scene tabs and of clips within a scene (including moving clips between grid rows)
-- VRBE multi-selection (Ctrl/Shift/checkbox), bulk project assignment through Manual Characterization's Project Assignment section
+- VRBE multi-selection (Ctrl/Shift/checkbox), bulk project assignment by changing Manual Characterization's Project Assignment dropdown
 - Bulk Add to Scene for the current selection, and per-card `+`/`-` quick actions for the destination scene
 - Inline "+ New Project" (Project Assignment and destination dropdowns) and "+ New Scene" (destination scene dropdown) creation from VRBE
 
@@ -50,7 +50,7 @@ Frontend sends filters to `GET /api/vrbe/search`:
 - `uploaded_preset`: same values as `recorded_preset`. Omitted means Forever. Matches `videos.ingested_at` (import date). `uploaded_from` and `uploaded_to` are still accepted for compatibility but the UI no longer sends them.
 - `project_id` (only videos assigned to this project)
 - `unassigned=true` (only videos with `project_id` null). Combining it with `project_id` returns 400.
-- `page`, `page_size`
+- `page`, `page_size`. The UI requests 24 per batch and increments `page` as the user scrolls. The server caps `page_size` at 96.
 
 All filters run server-side against the whole library. Each result includes `project_id`, `assigned_project_title` (null when unassigned), and `camera_type` (`drone`, `gopro`, `sony`, `other`).
 
@@ -63,26 +63,34 @@ Limitations: this is filename and folder based, so it is a heuristic. Drone is u
 
 The VRBE tab shows a stationary top panel split into two columns (about 25% filters, 75% Manual Characterization). Only the results area scrolls.
 - Left column: transcript search, Recorded, Uploaded, Camera, Project, and Reset.
-- Right column: Manual Characterization. It shows the selected video's filename (or the selection count), the Project Assignment section, the usage list (height-constrained), and the destination project and scene selectors with an Add to Scene button.
+- Right column: Manual Characterization, with three fixed columns: Project Assignment, the selection information, and Add to Scene (destination project and scene selectors plus the button). The columns keep their positions and approximate size whether zero, one, or many videos are selected. One selected video shows its filename and scene usages. Several show "N videos selected" and an assigned-project summary in the same place. The usage list is height-constrained and scrolls internally. On narrow screens the 25/75 split stacks, but the three Manual Characterization columns do not.
 - Each result card has a `+` button (add to the destination scene) and a `-` button (remove from the destination scene), plus an "In scene" indicator when the video is used there.
 
 Selection (separate from playback state):
 - Normal click selects one video and clears any other selection. Its card is highlighted.
 - Ctrl+click (Cmd on macOS) toggles one video without clearing the others.
-- Shift+click selects the consecutive range from the anchor to the clicked card, in displayed order. Ranges are limited to the current page. Ctrl+Shift+click adds the range to the existing selection.
-- Each card has a checkbox that toggles its selection. Selected cards are highlighted, and the count appears in Manual Characterization. "Select All on Page" and "Clear Selection" sit in the results footer, next to pagination.
-- Selected IDs persist across pagination. Ctrl, Shift, checkbox, and card-action clicks never start playback. A normal click still opens the preview.
+- Shift+click selects the consecutive range from the anchor to the clicked card, in displayed order. Ranges can cross loaded batch boundaries. Ctrl+Shift+click adds the range to the existing selection.
+- Each card has a checkbox that toggles its selection. Selected cards are highlighted, and the count appears in Manual Characterization. "Select Loaded" (every video loaded so far) and "Clear Selection" sit in the status row above the scrolling results, next to the matching and loaded counts.
+- Selected IDs persist while more batches load and when filters change. If selected videos are not in the current results, the status row shows how many are "outside the loaded results". Ctrl, Shift, checkbox, and card-action clicks never start playback. A normal click still opens the preview.
+
+Infinite scrolling:
+- The first batch is 24 videos, from the same `GET /api/vrbe/search` as before, ordered newest recording date first. When the results area is within 240px of its bottom, the next batch is appended. A subtle "Loading more…" note appears while it loads.
+- The status row shows "N matching • M loaded". The footer shows "End of results" when nothing is left.
+- Overlapping batch requests are blocked. A failed batch shows the error with a Retry button. Changing any filter or search resets to the first batch.
+- The scroll position is read from the results area, not an IntersectionObserver.
 
 Project Assignment (in Manual Characterization):
-- One selected video shows its assigned project. Several selected videos show the shared project, or "Mixed" when they differ.
-- Changing the dropdown does not change anything. Only the "Assign Project" button applies the choice to every selected video. "Unassigned" is an option.
-- A destination project does not need scenes. Assignment never adds, removes, or changes scene usage.
-- Assignment is all-or-nothing. A failure leaves all videos unchanged and shows the error. Success shows "Assigned N videos to <project>." or "Unassigned N videos." and refreshes the active search. Videos that enter or leave the Project filter are reflected, and an emptied page falls back to the last available page.
-- Single-video usage (the project/scene list) is shown only when exactly one video is selected. Multi-selection shows a count summary only.
+- One selected video shows its assigned project. Several selected videos show the shared project, or "Mixed" when they differ, until a project is chosen.
+- Changing the dropdown is the only assignment action. The change applies immediately to every selected video through `PUT /api/videos/project-assignments`, which is transactional. "Unassigned" is an option.
+- While the request is pending, the dropdown is disabled and shows a saving status. On failure, the dropdown reverts to the previous value and the error is shown.
+- Success shows a confirmation such as "Assigned N videos to <project>." or "Unassigned N videos.", then refreshes the active search. Videos that enter or leave the Project filter are reflected. Selected IDs are kept, even when the videos leave the current results.
+- Assignment never adds, removes, or changes scene usage. A destination project does not need scenes.
+- "+ New Project" in this dropdown creates the project and assigns the selected videos to it right away, since the dropdown is the only assignment action.
+- Single-video usage (the filename and scene list) is shown only when exactly one video is selected. Multi-selection shows a count summary in the same place.
 
 Destination defaults (the Add to Scene project; it does not change any video's assignment):
-- A single selected video, or several videos that share one assigned project, sets the destination project to that project. After a successful Assign Project, the destination becomes the newly assigned project.
-- Mixed or unassigned selections do not change the destination. A manual choice is kept until the next meaningful selection or assignment change, not on ordinary re-renders.
+- A single selected video, or several videos that share one assigned project, sets the destination project to that project. After a successful assignment, the destination becomes the newly assigned project, unless the user has manually chosen a different destination.
+- Mixed or unassigned selections do not change the destination. A manual destination choice is kept until the selection changes. Ordinary re-renders never reset it.
 - Changing the destination project clears the scene selection. If the project is unchanged, the selected scene is kept.
 
 Add to Scene (bulk): adds every selected video to the destination scene. Without both a project and a scene it shows "Must select project/scene first." It calls `POST /api/scenes/{id}/clips/bulk` with `{"video_ids": [...]}`, in the selection order (for a Shift range, the displayed order). Each video is added as a full-video association: `start_s: 0`, `end_s` = `duration_s`, `clip_type: "B-roll"`, empty note, appended after the scene's last clip. Videos already fully present in the scene are skipped. Trimmed segments of the same video do not block the full-video add. Videos with a missing ID or an invalid `duration_s` are reported under `failed`. The result is a summary such as "8 added, 2 already in scene." The request is transactional, so the added rows commit together. Adding a video never changes its assigned project.
@@ -92,7 +100,7 @@ Per-card `+`: adds that one video to the destination scene with the same default
 Per-card `-`: is disabled when the video is not used in the destination scene. If the video has several associations in that scene, a chooser lists each one's start and end time. A removal requires an inline confirmation, then calls `DELETE /api/scene-clips/{id}`. It removes only that association. The video and its media are never deleted, and associations in other scenes or projects are untouched.
 
 Inline creation (no need to open Project Design):
-- Project Assignment dropdown and destination project dropdown: "+ New Project" opens a compact form. The new project is created with `POST /api/projects`, all project dropdowns refresh, and it is selected. Creating a project in the Project Assignment dropdown does not assign any videos until "Assign Project" is clicked. Creating one in the destination dropdown clears the scene and does not change any video's assignment.
+- Project Assignment dropdown and destination project dropdown: "+ New Project" opens a compact form. The new project is created with `POST /api/projects`, all project dropdowns refresh, and it is selected. Creating a project from the Project Assignment dropdown assigns the selected videos to it immediately, like any other dropdown choice. Creating one in the destination dropdown clears the scene and does not change any video's assignment.
 - Destination scene dropdown: "+ New Scene" (requires a destination project) opens a compact form. The scene is created with `POST /api/projects/{id}/scenes`, appended to the end, and selected. No footage is added until "Add to Scene" is clicked.
 - Names are trimmed and must be non-empty and at most 200 characters. Create and Cancel buttons are provided. Duplicate submissions are blocked while a create is in progress, and Cancel creates nothing.
 

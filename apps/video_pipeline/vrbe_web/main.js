@@ -36,7 +36,7 @@ function unionIds(ids, extra) {
   return [...ids, ...extra.filter((id) => !ids.includes(id))];
 }
 
-// Explorer-style selection. `displayedIds` is the current page in display order.
+// Explorer-style selection. `displayedIds` is every loaded video in display order.
 // Shift selects the range from the anchor (replacing the selection; Ctrl+Shift adds it).
 // Ctrl toggles one video. A plain click selects only that video.
 function applyCardSelection(state, videoId, { ctrl, shift }, displayedIds) {
@@ -1158,6 +1158,28 @@ const CAMERA_OPTIONS = [
 
 const EMPTY_SELECTION = { loading: false, detail: null, usages: [], error: "" };
 const EMPTY_ASSIGNMENTS = { loading: false, error: "", byId: {} };
+// `page` counts the 24-item batches loaded so far (0 = nothing loaded).
+const EMPTY_RESULTS = { items: [], total_results: 0, total_pages: 0, page: 0 };
+
+const itemKey = (item) => `${item.video_id}-${item.clip_start_s}`;
+
+function dedupeItems(items) {
+  const seen = new Set();
+  return items.filter((item) => {
+    const key = itemKey(item);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+// One batch of the server-side paginated search. `qs` holds the filters without paging.
+async function fetchSearchPage(qs, pageNumber) {
+  const sep = qs ? "&" : "";
+  const resp = await fetch(`/api/vrbe/search?${qs}${sep}page=${pageNumber}&page_size=${PAGE_SIZE}`);
+  if (!resp.ok) throw new Error(`Search failed: ${resp.status}`);
+  return resp.json();
+}
 
 const NEW_PROJECT_OPTION = "__new_project__";
 const NEW_SCENE_OPTION = "__new_scene__";
@@ -1210,26 +1232,19 @@ function InlineNameForm({ inputId, label, placeholder, busy, error, onSubmit, on
 }
 
 function ManualCharacterization({
-  selectedIds, selection, assignLookup, assignCommon, projects, saving, message, onAssign,
+  selectedIds, selection, assignLookup, assignCommon, assignPending, assignMessage, projects, onAssign,
   destProjectId, destSceneId, destScenes, destLoading, destError, onChooseDestProject, onChooseDestScene,
   sceneSaving, sceneMessage, onAddToScene, onCreateProject, onCreateScene,
 }) {
   const single = selectedIds.length === 1;
   const detail = single && selection.detail && selection.detail.video_id === selectedIds[0] ? selection.detail : null;
   const { usages } = selection;
-  // Project Assignment draft: chosen in the dropdown, applied only by the Assign Project button.
-  const [draftProject, setDraftProject] = useState("");
   const selectedKey = selectedIds.join(",");
   // Which inline creation form is open: "assign" | "dest-project" | "dest-scene" | null.
   const [createTarget, setCreateTarget] = useState(null);
   const [createBusy, setCreateBusy] = useState(false);
   const [createError, setCreateError] = useState("");
   const createBusyRef = useRef(false);
-
-  // Reset the draft to the shared assignment whenever the selection or its loaded assignment changes.
-  useEffect(() => {
-    setDraftProject(assignCommon ?? "");
-  }, [assignCommon, selectedKey]);
 
   // A scene-creation prompt belongs to one destination project.
   useEffect(() => {
@@ -1256,7 +1271,8 @@ function ManualCharacterization({
         await onCreateScene(name);
       } else {
         const id = await onCreateProject(name);
-        if (createTarget === "assign") setDraftProject(String(id));
+        // A project created from the assignment dropdown is assigned right away, like any other dropdown choice.
+        if (createTarget === "assign") await onAssign(String(id));
         else onChooseDestProject(String(id));
       }
       setCreateTarget(null);
@@ -1282,42 +1298,47 @@ function ManualCharacterization({
     ? "Select project first"
     : destLoading ? "Loading…" : destScenes.length ? "Select scene…" : "No scenes in project";
 
+  const noSelection = selectedIds.length === 0;
   const commonLabel = assignCommon === null ? "Loading…"
     : assignCommon === "mixed" ? "Mixed"
       : assignCommon === "" ? "Unassigned"
         : (projects.find((p) => String(p.id) === assignCommon) || {}).title || `Project ${assignCommon}`;
-  const assignDisabled = saving || assignLookup.loading || assignCommon === null
-    || draftProject === "mixed" || draftProject === assignCommon;
+  // Placeholder option used while there is no selection or no assignment is known yet.
+  const assignPlaceholder = noSelection ? { value: "__none__", label: "Select videos first" }
+    : assignLookup.loading || assignCommon === null ? { value: "__pending__", label: assignLookup.error ? "Unavailable" : "Loading…" }
+      : null;
+  // While a save is pending the dropdown shows the requested value; a failed save reverts to the loaded assignment.
+  const assignValue = assignPending !== null ? assignPending
+    : assignPlaceholder ? assignPlaceholder.value
+      : assignCommon;
+  const assignDisabled = noSelection || assignPending !== null || assignLookup.loading || assignCommon === null;
+  const assignStatus = assignPending !== null
+    ? { kind: "saving", text: "Saving…" }
+    : assignMessage || (assignLookup.error ? { kind: "warn", text: assignLookup.error } : null);
 
-  // Project assignment is independent of scene usage; the button applies the draft to every selected video.
+  // Changing the dropdown is the only assignment action: it applies the choice to every selected video.
   const assignPane = React.createElement("div", { className: "mc-assign" },
     React.createElement("div", { className: "field" },
       React.createElement("label", { htmlFor: "vrbe-mc-project" }, "Project Assignment"),
       React.createElement("select", {
         id: "vrbe-mc-project",
-        value: draftProject,
-        disabled: saving || assignLookup.loading || assignCommon === null,
-        // The "+ New Project" option opens a form and leaves the draft unchanged.
+        value: assignValue,
+        disabled: assignDisabled,
         onChange: (e) => {
+          // "+ New Project" opens a form; the new project is assigned once it is created.
           if (e.target.value === NEW_PROJECT_OPTION) openCreate("assign");
-          else setDraftProject(e.target.value);
+          else onAssign(e.target.value);
         },
       },
-        assignCommon === "mixed" && React.createElement("option", { value: "mixed", disabled: true }, "Mixed"),
+        assignPlaceholder && React.createElement("option", { value: assignPlaceholder.value, disabled: true }, assignPlaceholder.label),
+        assignCommon === "mixed" && assignPending === null && React.createElement("option", { value: "mixed", disabled: true }, "Mixed"),
         React.createElement("option", { value: "" }, "Unassigned"),
         projects.map((p) => React.createElement("option", { key: p.id, value: String(p.id) }, p.title)),
         React.createElement("option", { value: NEW_PROJECT_OPTION }, "+ New Project")
       )
     ),
-    React.createElement("button", {
-      className: "secondary",
-      type: "button",
-      onClick: () => onAssign(draftProject),
-      disabled: assignDisabled,
-    }, "Assign Project"),
     createTarget === "assign" && createForm("vrbe-mc-new-assign-project", "New project name", "Project title"),
-    assignLookup.error && React.createElement("div", { className: "meta warn" }, assignLookup.error),
-    message && React.createElement("div", { className: `mc-message ${message.kind}` }, message.text)
+    assignStatus && React.createElement("div", { className: `mc-message ${assignStatus.kind}` }, assignStatus.text)
   );
 
   const usagePane = React.createElement("div", { className: "mc-usage" },
@@ -1370,7 +1391,7 @@ function ManualCharacterization({
         className: "primary",
         type: "button",
         onClick: () => onAddToScene(selectedIds),
-        disabled: sceneSaving,
+        disabled: sceneSaving || noSelection,
       }, selectedIds.length > 1 ? `Add ${selectedIds.length} to Scene` : "Add to Scene"),
       sceneMessage && React.createElement("span", { className: `mc-message ${sceneMessage.kind}` }, sceneMessage.text)
     ),
@@ -1378,31 +1399,34 @@ function ManualCharacterization({
   );
 
 
-  // Multi-selection shows a compact summary only; per-video usage needs a single video.
-  const summaryPane = React.createElement("div", { className: "mc-usage" },
-    React.createElement("label", null, "Selection"),
-    React.createElement("div", { className: "mc-summary" }, `${selectedIds.length} videos selected`),
-    React.createElement("div", { className: "mc-empty" }, `Assigned project: ${commonLabel}`),
-    React.createElement("div", { className: "mc-empty" }, "Select a single video to view its scene usage.")
-  );
-
+  // The middle column holds the filename and usages for one video, or a summary for several.
   let infoPane;
-  if (!single) infoPane = summaryPane;
-  else if (selection.error) infoPane = React.createElement("div", { className: "meta warn" }, selection.error);
-  else if (!detail) infoPane = React.createElement("div", { className: "mc-empty" }, "Loading…");
-  else infoPane = usagePane;
+  if (noSelection) {
+    infoPane = React.createElement("div", { className: "mc-info mc-empty" }, "Select videos in the results to assign a project or add them to a scene.");
+  } else if (!single) {
+    infoPane = React.createElement("div", { className: "mc-info" },
+      React.createElement("div", { className: "mc-summary" }, `${selectedIds.length} videos selected`),
+      React.createElement("div", { className: "mc-empty" }, `Assigned project: ${commonLabel}`),
+      React.createElement("div", { className: "mc-empty" }, "Scene usage is shown when one video is selected.")
+    );
+  } else if (selection.error) {
+    infoPane = React.createElement("div", { className: "mc-info meta warn" }, selection.error);
+  } else if (!detail) {
+    infoPane = React.createElement("div", { className: "mc-info mc-empty" }, "Loading…");
+  } else {
+    infoPane = React.createElement("div", { className: "mc-info" },
+      React.createElement("div", { className: "mc-filename", title: detail.filename }, detail.filename),
+      usagePane
+    );
+  }
 
-  const body = selectedIds.length === 0
-    ? React.createElement("div", { className: "mc-empty" }, "Select a video")
-    : React.createElement("div", { className: `mc-body${single ? "" : " multi"}` }, assignPane, infoPane, addPane);
-
+  // The three columns keep the same positions and widths for zero, one, or many selected videos.
   return React.createElement("section", { className: "mc-panel" },
     React.createElement("div", { className: "mc-head" },
       React.createElement("span", { className: "mc-title" }, "Manual characterization"),
-      selectedIds.length > 0 && React.createElement("span", { className: "mc-count" }, `${selectedIds.length} selected`),
-      detail && React.createElement("span", { className: "mc-filename", title: detail.filename }, detail.filename)
+      selectedIds.length > 0 && React.createElement("span", { className: "mc-count" }, `${selectedIds.length} selected`)
     ),
-    body
+    React.createElement("div", { className: "mc-body" }, assignPane, infoPane, addPane)
   );
 }
 
@@ -1415,16 +1439,19 @@ function App() {
   const [projects, setProjects] = useState([]);
   const [projectsError, setProjectsError] = useState("");
   const [uploadedPreset, setUploadedPreset] = useState("forever");
-  const [page, setPage] = useState(1);
-  const [data, setData] = useState({ items: [], total_results: 0, total_pages: 0, page: 1 });
+  // Loaded results grow one batch at a time as the user scrolls.
+  const [data, setData] = useState(EMPTY_RESULTS);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState("");
   // Playback (activeVideoId) is kept separate from selection (selState).
   const [activeVideoId, setActiveVideoId] = useState(null);
   const [selState, setSelState] = useState({ ids: [], anchor: null });
   const [selection, setSelection] = useState(EMPTY_SELECTION);
   const [assignLookup, setAssignLookup] = useState(EMPTY_ASSIGNMENTS);
-  const [assignSaving, setAssignSaving] = useState(false);
+  // Value of the Project Assignment request in flight (null when idle, "" for Unassigned).
+  const [assignPending, setAssignPending] = useState(null);
   const [assignMessage, setAssignMessage] = useState(null);
   // Add to Scene destination. It persists across selection changes and is only reset by explicit choices or defaults.
   const [destProjectId, setDestProjectId] = useState("");
@@ -1435,9 +1462,19 @@ function App() {
   const [sceneSaving, setSceneSaving] = useState(false);
   const [sceneMessage, setSceneMessage] = useState(null);
   const destProjectRef = useRef("");
+  // True once the user picks a destination project for the current selection; blocks automatic defaults.
+  const destManualRef = useRef(false);
   // Token counter so a slow scene load for a previous project cannot overwrite the current one.
   const destRequestRef = useRef(0);
   const sceneBusyRef = useRef(false);
+  const assignBusyRef = useRef(false);
+  // Infinite-scroll bookkeeping. Refs let async batch loads read the latest state.
+  const resultsRef = useRef(EMPTY_RESULTS);
+  const searchQsRef = useRef("");
+  // Incremented by every fresh search or refresh; stale responses compare against it and are dropped.
+  const searchGenRef = useRef(0);
+  const searchBusyRef = useRef(false);
+  const scrollRef = useRef(null);
 
   const selectedIds = selState.ids;
   const selectedKey = selectedIds.join(",");
@@ -1546,9 +1583,21 @@ function App() {
   }, [loadDestScenes]);
 
   // Default destination: a shared assigned project. Mixed or unassigned selections do not change it.
+  // Selection changes clear a manual choice first (the effects run in this order), then the default applies.
   useEffect(() => {
+    destManualRef.current = false;
+  }, [selectedKey]);
+
+  useEffect(() => {
+    if (destManualRef.current) return;
     if (assignCommon && assignCommon !== "mixed") chooseDestProject(assignCommon);
   }, [selectedKey, assignCommon, chooseDestProject]);
+
+  // The destination dropdown is the only manual override; it is kept until the selection changes.
+  const chooseDestProjectByUser = useCallback((value) => {
+    destManualRef.current = true;
+    chooseDestProject(value);
+  }, [chooseDestProject]);
 
   const destScene = useMemo(
     () => destScenes.find((s) => String(s.id) === destSceneId) || null,
@@ -1651,11 +1700,8 @@ function App() {
     setDestSceneId(String(created.id));
   };
 
-  const runSearch = useCallback(async (nextPage = 1) => {
-    setLoading(true);
-    setError("");
-    setActiveVideoId(null);
-
+  // Filter query without paging; fetchSearchPage adds page and page_size.
+  const buildSearchQs = useCallback(() => {
     const params = new URLSearchParams();
     if (query.trim()) params.set("query", query.trim());
     if (recordedPreset !== "forever") params.set("recorded_preset", recordedPreset);
@@ -1663,38 +1709,90 @@ function App() {
     if (camera !== "all") params.set("camera", camera);
     if (projectFilter === "unassigned") params.set("unassigned", "true");
     else if (projectFilter !== "all") params.set("project_id", projectFilter);
-    params.set("page_size", String(PAGE_SIZE));
+    return params.toString();
+  }, [query, recordedPreset, uploadedPreset, camera, projectFilter]);
 
-    const fetchPage = async (pageNumber) => {
-      params.set("page", String(pageNumber));
-      const resp = await fetch(`/api/vrbe/search?${params.toString()}`);
-      if (!resp.ok) throw new Error(`Search failed: ${resp.status}`);
-      return resp.json();
-    };
+  // Writes the ref and state together so async handlers always read the latest loaded results.
+  const updateResults = useCallback((next) => {
+    resultsRef.current = next;
+    setData(next);
+  }, []);
 
+  // Replaces the loaded results with the first `batchCount` batches. Stale responses are dropped by generation.
+  const loadBatches = useCallback(async (qs, batchCount) => {
+    const gen = ++searchGenRef.current;
+    searchQsRef.current = qs;
+    searchBusyRef.current = true;
+    setLoading(true);
+    setError("");
     try {
-      let targetPage = nextPage;
-      let json = await fetchPage(targetPage);
-      // If the page no longer exists (e.g. a reassignment removed its last result), use the last available page.
-      const lastPage = Math.max(1, json.total_pages || 0);
-      if (targetPage > lastPage) {
-        targetPage = lastPage;
-        json = await fetchPage(targetPage);
-      }
-      setData(json);
-      setPage(targetPage);
+      const pages = await Promise.all(
+        Array.from({ length: batchCount }, (_, i) => fetchSearchPage(qs, i + 1))
+      );
+      if (gen !== searchGenRef.current) return;
+      const first = pages[0];
+      updateResults({
+        items: dedupeItems(pages.flatMap((p) => p.items)),
+        total_results: first.total_results,
+        total_pages: first.total_pages,
+        // Clamp to the batches that still exist (e.g. after results shrink).
+        page: Math.min(batchCount, first.total_pages),
+      });
     } catch (err) {
+      if (gen !== searchGenRef.current) return;
       setError(err.message || "Search failed");
     } finally {
-      setLoading(false);
+      if (gen === searchGenRef.current) {
+        searchBusyRef.current = false;
+        setLoading(false);
+      }
     }
-  }, [query, recordedPreset, uploadedPreset, camera, projectFilter]);
+  }, [updateResults]);
+
+  // Starts a new search from the first batch. Any in-flight batch load becomes stale.
+  const runSearch = useCallback(() => {
+    setActiveVideoId(null);
+    setLoadMoreError("");
+    setLoadingMore(false);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    loadBatches(buildSearchQs(), 1);
+  }, [buildSearchQs, loadBatches]);
+
+  // Appends the next batch. Only one batch request runs at a time.
+  const loadMore = useCallback(async () => {
+    const current = resultsRef.current;
+    if (searchBusyRef.current) return;
+    if (!(current.page >= 1 && current.page < current.total_pages)) return;
+    const gen = searchGenRef.current;
+    const nextPage = current.page + 1;
+    searchBusyRef.current = true;
+    setLoadingMore(true);
+    setLoadMoreError("");
+    try {
+      const json = await fetchSearchPage(searchQsRef.current, nextPage);
+      if (gen !== searchGenRef.current) return;
+      updateResults({
+        items: dedupeItems([...resultsRef.current.items, ...json.items]),
+        total_results: json.total_results,
+        total_pages: json.total_pages,
+        page: nextPage,
+      });
+    } catch (err) {
+      if (gen !== searchGenRef.current) return;
+      setLoadMoreError(err.message || "Could not load more results");
+    } finally {
+      if (gen === searchGenRef.current) {
+        searchBusyRef.current = false;
+        setLoadingMore(false);
+      }
+    }
+  }, [updateResults]);
 
   const selectCard = useCallback((videoId, mods) => {
     setSelState((prev) => applyCardSelection(prev, videoId, mods, displayedIds));
   }, [displayedIds]);
 
-  const selectAllOnPage = () => {
+  const selectLoaded = () => {
     setSelState((prev) => ({
       ids: unionIds(prev.ids, displayedIds),
       anchor: prev.anchor != null && displayedIds.includes(prev.anchor) ? prev.anchor : (displayedIds[0] ?? null),
@@ -1703,12 +1801,16 @@ function App() {
 
   const clearSelection = () => setSelState({ ids: [], anchor: null });
 
-  // Bulk assignment for the selected videos (one or many). Scene clips are never touched.
+  // Runs when the Project Assignment dropdown changes. It is the only assignment action (scene clips are never touched).
+  // The dropdown shows the requested value while the request is pending, and reverts when the request fails
+  // because assignLookup is only updated on success.
   const assignProject = async (value) => {
+    if (assignBusyRef.current) return;
     const ids = selectedIds;
     if (!ids.length) return;
     const projectId = value === "" ? null : Number(value);
-    setAssignSaving(true);
+    assignBusyRef.current = true;
+    setAssignPending(value);
     setAssignMessage(null);
     try {
       const res = await apiJson("/api/videos/project-assignments", {
@@ -1727,42 +1829,65 @@ function App() {
       setSelection((prev) => (prev.detail && idSet.has(prev.detail.video_id)
         ? { ...prev, detail: { ...prev.detail, project_id: projectId, assigned_project_title: title } }
         : prev));
-      setData((prev) => ({
-        ...prev,
-        items: prev.items.map((it) => (idSet.has(it.video_id)
+      const current = resultsRef.current;
+      updateResults({
+        ...current,
+        items: current.items.map((it) => (idSet.has(it.video_id)
           ? { ...it, project_id: projectId, assigned_project_title: title }
           : it)),
-      }));
+      });
       setAssignMessage({
         kind: "ok",
         text: projectId == null
           ? `Unassigned ${ids.length} video${ids.length === 1 ? "" : "s"}.`
           : `Assigned ${ids.length} video${ids.length === 1 ? "" : "s"} to ${title || "project"}.`,
       });
-      // Assigning a project makes it the Add to Scene destination. Unassigned does not guess a destination.
-      if (projectId != null) chooseDestProject(String(projectId));
-      // With a project filter active, videos may have entered or left the result set.
-      if (projectFilter !== "all") runSearch(page);
+      // With a project filter active, assigned videos may have entered or left the results.
+      // Refresh the loaded batches so the counts and list are correct.
+      if (projectFilter !== "all") {
+        await loadBatches(searchQsRef.current, Math.max(1, resultsRef.current.page));
+      }
     } catch (err) {
       setAssignMessage({ kind: "warn", text: `Assignment failed: ${err.message || "unknown error"}` });
     } finally {
-      setAssignSaving(false);
+      assignBusyRef.current = false;
+      setAssignPending(null);
     }
   };
 
 
   useEffect(() => {
-    runSearch(1);
+    runSearch();
   }, [runSearch]);
 
-  const canPrev = page > 1 && !loading;
-  const canNext = page < (data.total_pages || 0) && !loading;
+  const hasMore = data.page >= 1 && data.page < (data.total_pages || 0);
+  const outsideLoaded = useMemo(() => {
+    const loaded = new Set(displayedIds);
+    return selectedIds.filter((id) => !loaded.has(id)).length;
+  }, [selectedKey, displayedIds]);
+
+  // Loads the next batch when the results area is within 240px of its bottom.
+  // The check also runs once on each new batch so short result sets fill the viewport.
+  // An error stops auto-loading until the user presses Retry.
+  useEffect(() => {
+    const root = scrollRef.current;
+    if (!root || !hasMore || loadMoreError) return undefined;
+    const check = () => {
+      if (root.scrollTop + root.clientHeight >= root.scrollHeight - 240) loadMore();
+    };
+    root.addEventListener("scroll", check, { passive: true });
+    check();
+    return () => root.removeEventListener("scroll", check);
+  }, [hasMore, data.page, loadMore, loadMoreError]);
+
   const resultLabel = useMemo(() => {
-    if (loading) return "Searching…";
     if (error) return error;
-    if (!data.total_results) return "No matching clips.";
-    return `${data.total_results} results • page ${data.page} of ${data.total_pages}`;
+    if (loading && !data.items.length) return "Searching…";
+    if (!data.total_results) return loading ? "Searching…" : "No matching clips.";
+    const base = `${data.total_results} matching • ${data.items.length} loaded`;
+    return loading ? `${base} • Refreshing…` : base;
   }, [loading, error, data]);
+
 
   const projectOptions = projects.map((p) => React.createElement("option", { key: p.id, value: String(p.id) }, p.title));
 
@@ -1794,7 +1919,7 @@ function App() {
                 placeholder: "Search spoken words…",
                 value: query,
                 onChange: (e) => setQuery(e.target.value),
-                onKeyDown: (e) => { if (e.key === "Enter") runSearch(1); },
+                onKeyDown: (e) => { if (e.key === "Enter") runSearch(); },
               })
             ),
             React.createElement("div", { className: "filter-grid" },
@@ -1837,7 +1962,7 @@ function App() {
               )
             ),
             React.createElement("div", { className: "filter-actions" },
-              React.createElement("button", { className: "primary", type: "button", onClick: () => runSearch(1), disabled: loading }, "Search"),
+              React.createElement("button", { className: "primary", type: "button", onClick: () => runSearch(), disabled: loading }, "Search"),
               React.createElement("button", {
                 className: "secondary",
                 type: "button",
@@ -1858,16 +1983,16 @@ function App() {
             selection,
             assignLookup,
             assignCommon,
+            assignPending,
+            assignMessage,
             projects,
-            saving: assignSaving,
-            message: assignMessage,
             onAssign: assignProject,
             destProjectId,
             destSceneId,
             destScenes,
             destLoading,
             destError,
-            onChooseDestProject: chooseDestProject,
+            onChooseDestProject: chooseDestProjectByUser,
             onChooseDestScene: setDestSceneId,
             sceneSaving,
             sceneMessage,
@@ -1878,30 +2003,28 @@ function App() {
         ),
 
         React.createElement("div", { className: "panel-footer" },
-          React.createElement("div", { className: "status-row" }, resultLabel),
+          React.createElement("div", { className: "status-row" },
+            React.createElement("span", null, resultLabel),
+            outsideLoaded > 0 && React.createElement("span", { className: "meta warn" }, `${outsideLoaded} selected outside the loaded results`)
+          ),
           React.createElement("div", { className: "selection-actions" },
             React.createElement("button", {
               className: "secondary",
               type: "button",
-              onClick: selectAllOnPage,
+              onClick: selectLoaded,
               disabled: loading || !data.items.length,
-            }, "Select All on Page"),
+            }, "Select Loaded"),
             React.createElement("button", {
               className: "secondary",
               type: "button",
               onClick: clearSelection,
               disabled: !selectedIds.length,
             }, "Clear Selection")
-          ),
-          React.createElement("div", { className: "pagination" },
-            React.createElement("button", { className: "secondary", type: "button", onClick: () => runSearch(page - 1), disabled: !canPrev }, "Prev"),
-            React.createElement("span", null, `${page} / ${Math.max(1, data.total_pages || 1)}`),
-            React.createElement("button", { className: "secondary", type: "button", onClick: () => runSearch(page + 1), disabled: !canNext }, "Next")
           )
         )
       ),
 
-      React.createElement("div", { className: "results-scroll" },
+      React.createElement("div", { className: "results-scroll", ref: scrollRef },
         React.createElement("div", { className: "results-grid" },
           data.items.map((item) => React.createElement(VideoCard, {
             key: `${item.video_id}-${item.clip_start_s}`,
@@ -1918,6 +2041,12 @@ function App() {
             onQuickAdd: () => addVideosToScene([item.video_id]),
             onQuickRemove: (clipId) => removeFromScene(clipId, item.video_id),
           }))
+        ),
+        React.createElement("div", { className: "results-footer" },
+          loadingMore && React.createElement("span", { className: "meta" }, "Loading more…"),
+          loadMoreError && React.createElement("span", { className: "meta warn" }, loadMoreError),
+          loadMoreError && React.createElement("button", { className: "secondary", type: "button", onClick: loadMore }, "Retry"),
+          !loadingMore && !loadMoreError && !hasMore && data.items.length > 0 && React.createElement("span", { className: "meta" }, "End of results")
         )
       )
     ),
