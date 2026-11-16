@@ -121,6 +121,78 @@ def test_assign_returns_404_for_missing_video_or_project(conn):
     assert missing_detail.value.status_code == 404
 
 
+def test_bulk_assign_and_unassign_videos_without_touching_scene_clips(conn):
+    project_id = _make_project(conn, "Bulk Assignment Project")
+    scene_id = conn.execute(text("""
+        INSERT INTO project_scenes (project_id, sort_order, title, script_text, notes, created_at, updated_at)
+        VALUES (:pid, 1, 'Bulk Scene', '', '', now(), now())
+        RETURNING id
+    """), {"pid": project_id}).scalar_one()
+    video_a = _make_video(conn)
+    video_b = _make_video(conn)
+    conn.execute(text("""
+        INSERT INTO scene_clips (scene_id, video_id, start_s, end_s, clip_type, sort_order, created_at)
+        VALUES (:sid, :vid, 0, 5, 'B-roll', 1, now())
+    """), {"sid": scene_id, "vid": video_a})
+
+    result = api.bulk_assign_video_projects(
+        api.VideoProjectBulkAssign(video_ids=[video_a, video_b, video_a], project_id=project_id)
+    )
+    assert result == {
+        "updated_count": 2,
+        "project_id": project_id,
+        "assigned_project_title": "Bulk Assignment Project",
+    }
+    assert api.get_video(video_a)["project_id"] == project_id
+    assert api.get_video(video_b)["project_id"] == project_id
+    usage = api.get_video_usage(video_a)["usages"]
+    assert [row["scene_id"] for row in usage] == [scene_id]
+
+    api.bulk_assign_video_projects(api.VideoProjectBulkAssign(video_ids=[video_a, video_b], project_id=None))
+    assert api.get_video(video_a)["project_id"] is None
+    assert api.get_video(video_b)["project_id"] is None
+    assert len(api.get_video_usage(video_a)["usages"]) == 1
+
+
+def test_bulk_assign_is_all_or_nothing_and_validates_project(conn):
+    project_id = _make_project(conn, "Bulk Atomic Project")
+    video_id = _make_video(conn)
+
+    with pytest.raises(HTTPException) as missing_video:
+        api.bulk_assign_video_projects(
+            api.VideoProjectBulkAssign(video_ids=[video_id, 999_999_999], project_id=project_id)
+        )
+    assert missing_video.value.status_code == 404
+    assert api.get_video(video_id)["project_id"] is None
+
+    with pytest.raises(HTTPException) as missing_project:
+        api.bulk_assign_video_projects(
+            api.VideoProjectBulkAssign(video_ids=[video_id], project_id=999_999_999)
+        )
+    assert missing_project.value.status_code == 404
+
+    with pytest.raises(HTTPException) as empty:
+        api.bulk_assign_video_projects(api.VideoProjectBulkAssign(video_ids=[], project_id=project_id))
+    assert empty.value.status_code == 400
+
+
+def test_lookup_returns_assigned_project_for_each_requested_video(conn):
+    project_id = _make_project(conn, "Lookup Project")
+    assigned = _make_video(conn)
+    unassigned = _make_video(conn)
+    api.assign_video_project(assigned, api.VideoProjectAssign(project_id=project_id))
+
+    items = api.lookup_video_project_assignments(
+        api.VideoIdsBody(video_ids=[assigned, unassigned])
+    )["items"]
+
+    by_id = {item["video_id"]: item for item in items}
+    assert by_id[assigned]["project_id"] == project_id
+    assert by_id[assigned]["assigned_project_title"] == "Lookup Project"
+    assert by_id[unassigned]["project_id"] is None
+    assert by_id[unassigned]["assigned_project_title"] is None
+
+
 def test_search_filters_by_project_id_and_returns_project_fields(conn):
     project_a = _make_project(conn, "Filter Project A")
     project_b = _make_project(conn, "Filter Project B")

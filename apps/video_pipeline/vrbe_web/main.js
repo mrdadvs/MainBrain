@@ -1,4 +1,4 @@
-const { useCallback, useEffect, useMemo, useRef, useState } = React;
+const { useCallback, useEffect, useMemo, useReducer, useRef, useState } = React;
 const createRoot = ReactDOM.createRoot;
 
 const PAGE_SIZE = 24;
@@ -32,6 +32,45 @@ function fmtTimecode(seconds) {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
+function unionIds(ids, extra) {
+  return [...ids, ...extra.filter((id) => !ids.includes(id))];
+}
+
+// Explorer-style selection. `displayedIds` is the current page in display order.
+// Shift selects the range from the anchor (replacing the selection; Ctrl+Shift adds it).
+// Ctrl toggles one video. A plain click selects only that video.
+function applyCardSelection(state, videoId, { ctrl, shift }, displayedIds) {
+  const anchorIndex = state.anchor == null ? -1 : displayedIds.indexOf(state.anchor);
+  const clickIndex = displayedIds.indexOf(videoId);
+  if (shift && anchorIndex !== -1 && clickIndex !== -1) {
+    const lo = Math.min(anchorIndex, clickIndex);
+    const hi = Math.max(anchorIndex, clickIndex);
+    const range = displayedIds.slice(lo, hi + 1);
+    return { ids: ctrl ? unionIds(state.ids, range) : range, anchor: state.anchor };
+  }
+  if (ctrl) {
+    const ids = state.ids.includes(videoId)
+      ? state.ids.filter((id) => id !== videoId)
+      : [...state.ids, videoId];
+    return { ids, anchor: videoId };
+  }
+  return { ids: [videoId], anchor: videoId };
+}
+
+// Returns the shared assigned project as a string ("" = Unassigned), "mixed", or null while unknown.
+function commonAssignment(ids, byId) {
+  if (!ids.length) return null;
+  let common;
+  for (const id of ids) {
+    const entry = byId[id];
+    if (!entry) return null;
+    const value = entry.project_id == null ? "" : String(entry.project_id);
+    if (common === undefined) common = value;
+    else if (common !== value) return "mixed";
+  }
+  return common;
+}
+
 function VideoCard({ item, isActive, isSelected, onSelect, onActivate, onDeactivate }) {
   const videoRef = useRef(null);
 
@@ -49,11 +88,33 @@ function VideoCard({ item, isActive, isSelected, onSelect, onActivate, onDeactiv
 
   const clipLabel = `${fmtSeconds(item.clip_start_s)} → ${fmtSeconds(item.clip_end_s)}`;
 
+  // Clicks on the card select it (Ctrl/Shift modify the selection); only a plain thumbnail click starts playback.
+  const handleCardClick = (e) => onSelect(item.video_id, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey });
+  const handleCardMouseDown = (e) => { if (e.shiftKey) e.preventDefault(); };
+  const handleThumbClick = (e) => {
+    if (!item.proxy_ready || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (isActive) onDeactivate();
+    else onActivate(item.video_id);
+  };
+
   return (
     React.createElement("article", {
         className: `card ${isSelected ? "selected" : ""}`,
-        onClick: () => onSelect(item.video_id),
+        onClick: handleCardClick,
+        onMouseDown: handleCardMouseDown,
       },
+      React.createElement("span", {
+          className: "card-check",
+          title: isSelected ? "Deselect video" : "Select video",
+          onClick: (e) => { e.stopPropagation(); onSelect(item.video_id, { ctrl: true, shift: false }); },
+        },
+        React.createElement("input", {
+          type: "checkbox",
+          checked: isSelected,
+          readOnly: true,
+          "aria-label": `Select ${item.filename}`,
+        })
+      ),
       isActive && item.proxy_ready
         ? React.createElement("video", {
             className: "inline-player",
@@ -68,8 +129,8 @@ function VideoCard({ item, isActive, isSelected, onSelect, onActivate, onDeactiv
             {
               className: "thumb-btn",
               type: "button",
-              onClick: () => (isActive ? onDeactivate() : onActivate(item.video_id)),
-              disabled: !item.proxy_ready,
+              onClick: handleThumbClick,
+              "aria-disabled": !item.proxy_ready,
               title: item.proxy_ready ? "Play clip inline" : "Proxy pending",
             },
             item.thumbnail_url
@@ -130,9 +191,12 @@ function saveStatusView(state) {
   return { text: "", cls: "save-status" };
 }
 
+// URLs that failed to load. Shared across remounts so a missing clip thumbnail is requested once per page session.
+const failedThumbUrls = new Set();
+
 function ClipThumb({ candidates, alt }) {
-  const [failed, setFailed] = useState(() => new Set());
-  const src = candidates.find((url) => url && !failed.has(url));
+  const [, bumpFailures] = useReducer((n) => n + 1, 0);
+  const src = candidates.find((url) => url && !failedThumbUrls.has(url));
   if (!src) {
     return React.createElement("div", { className: "thumb-placeholder" }, "No thumbnail");
   }
@@ -141,13 +205,17 @@ function ClipThumb({ candidates, alt }) {
     src,
     alt,
     loading: "lazy",
-    onError: () => setFailed((prev) => new Set(prev).add(src)),
+    decoding: "async",
+    onError: () => {
+      failedThumbUrls.add(src);
+      bumpFailures();
+    },
   });
 }
 
-// Plays the proxy from start_s and pauses at end_s. Scrubbing past end_s turns the stop off;
+// Plays the proxy inside its clip card from start_s and pauses at end_s. Scrubbing past end_s turns the stop off;
 // scrubbing back inside the clip turns it on again.
-function ClipPlayer({ src, startS, endS, onClose }) {
+function ClipInlinePlayer({ src, startS, endS }) {
   const videoRef = useRef(null);
   const stopAtEndRef = useRef(true);
   const [error, setError] = useState("");
@@ -180,34 +248,27 @@ function ClipPlayer({ src, startS, endS, onClose }) {
     };
   }, [startS, endS]);
 
-  return React.createElement(
-    "div",
-    { className: "clip-preview" },
-    error
-      ? React.createElement("div", { className: "pd-message error" }, error)
-      : React.createElement("video", {
-          className: "clip-player",
-          ref: videoRef,
-          controls: true,
-          preload: "metadata",
-          src,
-          onError: () => setError("Preview unavailable: the proxy could not be loaded."),
-        }),
-    React.createElement(
-      "div",
-      { className: "clip-preview-footer" },
-      React.createElement("span", { className: "meta" }, `Preview ${fmtTimecode(startS)} → ${fmtTimecode(endS)}`),
-      React.createElement("button", { className: "secondary", type: "button", onClick: onClose }, "Close preview")
-    )
-  );
+  if (error) {
+    return React.createElement("div", { className: "thumb-placeholder pd-message error" }, error);
+  }
+  return React.createElement("video", {
+    className: "inline-player",
+    ref: videoRef,
+    controls: true,
+    preload: "metadata",
+    src,
+    onError: () => setError("Preview unavailable: the proxy could not be loaded."),
+  });
 }
 
+// One clip in the scene grid. It matches the VRBE card layout: the thumbnail (or the inline player once
+// playing) sits above the metadata, and the drag handle and remove button sit in the header row.
 function ClipItem({ clip, sceneId, detail, ui, bindDrag }) {
   const filename = clip.video_path ? clip.video_path.split(/[\\/]/).pop() : `Video ${clip.video_id}`;
-  const drag = bindDrag("clip", clip.id, sceneId);
+  const drag = bindDrag("clip", clip.id, sceneId, "x");
   const data = detail && detail.data;
   const proxyReady = Boolean(data && data.proxy_ready && data.proxy_url);
-  const previewing = ui.preview !== null && ui.preview.clipId === clip.id;
+  const playing = proxyReady && ui.playingClipId === clip.id;
   const confirming = ui.pendingRemoveClipId === clip.id;
   const duration = Math.max(0, clip.end_seconds - clip.start_seconds);
   const isARoll = clip.clip_type === "A-roll";
@@ -219,55 +280,61 @@ function ClipItem({ clip, sceneId, detail, ui, bindDrag }) {
     else availability = { text: "Proxy pending", cls: "meta warn" };
   }
 
-  let previewTitle = "Preview clip";
-  if (!proxyReady) previewTitle = availability.text;
-
-  return React.createElement(
-    "div",
-    { className: `clip-item ${drag.markClass}`, ...drag.item },
-    React.createElement(
-      "div",
-      { className: "clip-row" },
-      React.createElement("span", { className: "drag-handle", ...drag.handle }, "⋮⋮"),
-      React.createElement(
+  const media = playing
+    ? React.createElement(ClipInlinePlayer, {
+        key: `${clip.id}-player`,
+        src: data.proxy_url,
+        startS: clip.start_seconds,
+        endS: clip.end_seconds,
+      })
+    : React.createElement(
         "button",
         {
-          className: "thumb-btn clip-thumb-btn",
+          className: "thumb-btn",
           type: "button",
           disabled: !proxyReady,
-          title: previewTitle,
-          onClick: () => ui.onPreview(clip),
+          title: proxyReady ? "Play clip inline" : availability.text,
+          onClick: () => ui.onPlay(clip.id),
         },
         React.createElement(ClipThumb, {
           candidates: [clip.thumbnail_url, data && data.thumbnail_url],
           alt: filename,
         })
+      );
+
+  return React.createElement(
+    "div",
+    { className: `card clip-item ${drag.markClass}`, ...drag.item },
+    media,
+    React.createElement(
+      "div",
+      { className: "card-body" },
+      React.createElement(
+        "div",
+        { className: "clip-head" },
+        React.createElement("span", { className: "drag-handle", ...drag.handle }, "⋮⋮"),
+        React.createElement("div", { className: "filename clip-filename", title: filename }, filename),
+        React.createElement("button", {
+          className: "clip-remove",
+          type: "button",
+          title: "Remove clip from scene",
+          "aria-label": `Remove clip ${filename} from scene`,
+          disabled: ui.busy,
+          onClick: () => ui.onRequestRemove(clip),
+        }, "-")
       ),
       React.createElement(
         "div",
-        { className: "clip-info" },
-        React.createElement("div", { className: "filename", title: filename }, filename),
-        React.createElement(
-          "div",
-          { className: "meta" },
-          `${fmtTimecode(clip.start_seconds)} → ${fmtTimecode(clip.end_seconds)} • ${duration.toFixed(2)} s`
-        ),
-        React.createElement(
-          "span",
-          { className: `clip-type ${isARoll ? "a-roll" : "b-roll"}` },
-          isARoll ? "A-roll" : "B-roll"
-        ),
-        clip.note ? React.createElement("div", { className: "clip-note" }, clip.note) : null,
-        availability ? React.createElement("div", { className: availability.cls }, availability.text) : null
+        { className: "meta" },
+        `${fmtTimecode(clip.start_seconds)} → ${fmtTimecode(clip.end_seconds)} • ${duration.toFixed(2)} s`
       ),
-      React.createElement("button", {
-        className: "clip-remove",
-        type: "button",
-        title: "Remove clip from scene",
-        "aria-label": `Remove clip ${filename} from scene`,
-        disabled: ui.busy,
-        onClick: () => ui.onRequestRemove(clip),
-      }, "-")
+      React.createElement(
+        "span",
+        { className: `clip-type ${isARoll ? "a-roll" : "b-roll"}` },
+        isARoll ? "A-roll" : "B-roll"
+      ),
+      clip.note ? React.createElement("div", { className: "clip-note" }, clip.note) : null,
+      availability ? React.createElement("div", { className: availability.cls }, availability.text) : null
     ),
     confirming
       ? React.createElement(
@@ -277,15 +344,6 @@ function ClipItem({ clip, sceneId, detail, ui, bindDrag }) {
           React.createElement("button", { className: "danger", type: "button", onClick: () => ui.onConfirmRemove(clip), disabled: ui.busy }, "Remove clip"),
           React.createElement("button", { className: "secondary", type: "button", onClick: ui.onCancelRemove, disabled: ui.busy }, "Cancel")
         )
-      : null,
-    previewing && proxyReady
-      ? React.createElement(ClipPlayer, {
-          key: `${clip.id}-${ui.preview.nonce}`,
-          src: data.proxy_url,
-          startS: clip.start_seconds,
-          endS: clip.end_seconds,
-          onClose: ui.onClosePreview,
-        })
       : null
   );
 }
@@ -522,7 +580,7 @@ function ProjectDesign() {
   const [pendingDelete, setPendingDelete] = useState(null);
   const [saveState, setSaveState] = useState({ pending: 0, error: "", savedAt: null });
   const [videoDetails, setVideoDetails] = useState({});
-  const [preview, setPreview] = useState(null);
+  const [playingClipId, setPlayingClipId] = useState(null);
   const [pendingRemoveClipId, setPendingRemoveClipId] = useState(null);
   const [activeSceneId, setActiveSceneId] = useState(null);
   const [dropMark, setDropMark] = useState(null);
@@ -588,7 +646,7 @@ function ProjectDesign() {
     setProject(null);
     setActionError("");
     setPendingDelete(null);
-    setPreview(null);
+    setPlayingClipId(null);
     setPendingRemoveClipId(null);
     setActiveSceneId(null);
     storeProjectId(id);
@@ -674,7 +732,7 @@ function ProjectDesign() {
   const selectScene = (sceneId) => {
     if (activeScene && activeScene.id === sceneId) return;
     setActiveSceneId(sceneId);
-    setPreview(null);
+    setPlayingClipId(null);
     setPendingRemoveClipId(null);
     setPendingDelete(null);
   };
@@ -720,7 +778,7 @@ function ProjectDesign() {
     try {
       await apiJson(`/api/scene-clips/${clip.id}`, { method: "DELETE" });
       setProject((p) => (p && p.id === projectId ? withoutClip(p, clip.id) : p));
-      setPreview((pv) => (pv && pv.clipId === clip.id ? null : pv));
+      setPlayingClipId((current) => (current === clip.id ? null : current));
     } catch (err) {
       setActionError(err.message || "Could not remove clip");
     } finally {
@@ -842,11 +900,11 @@ function ProjectDesign() {
 
   const clipUi = {
     details: videoDetails,
-    preview,
+    playingClipId,
     pendingRemoveClipId,
     busy: actionBusy,
-    onPreview: (clip) => setPreview((p) => ({ clipId: clip.id, nonce: (p ? p.nonce : 0) + 1 })),
-    onClosePreview: () => setPreview(null),
+    // Only one clip plays at a time. Starting another clip replaces the first inline player.
+    onPlay: (clipId) => setPlayingClipId(clipId),
     onRequestRemove: (clip) => {
       setActionError("");
       setPendingRemoveClipId(clip.id);
@@ -1017,9 +1075,15 @@ const CAMERA_OPTIONS = [
 ];
 
 const EMPTY_SELECTION = { loading: false, detail: null, usages: [], error: "" };
+const EMPTY_ASSIGNMENTS = { loading: false, error: "", byId: {} };
 
-function ManualCharacterization({ videoId, selection, projects, saving, assignError, onAssign, onClipAdded }) {
-  const { detail, usages } = selection;
+function ManualCharacterization({ selectedIds, selection, assignLookup, assignCommon, projects, saving, message, onAssign, onClipAdded }) {
+  const single = selectedIds.length === 1;
+  const detail = single && selection.detail && selection.detail.video_id === selectedIds[0] ? selection.detail : null;
+  const { usages } = selection;
+  // Project Assignment draft: chosen in the dropdown, applied only by the Assign Project button.
+  const [draftProject, setDraftProject] = useState("");
+  const selectedKey = selectedIds.join(",");
   // The component stays mounted across video selections, so destination choices persist.
   const [destProjectId, setDestProjectId] = useState("");
   const [destScenes, setDestScenes] = useState([]);
@@ -1028,6 +1092,11 @@ function ManualCharacterization({ videoId, selection, projects, saving, assignEr
   const [destError, setDestError] = useState("");
   const [addSaving, setAddSaving] = useState(false);
   const [addMessage, setAddMessage] = useState(null);
+
+  // Reset the draft to the shared assignment whenever the selection or its loaded assignment changes.
+  useEffect(() => {
+    setDraftProject(assignCommon ?? "");
+  }, [assignCommon, selectedKey]);
 
   useEffect(() => {
     setDestScenes([]);
@@ -1092,74 +1161,102 @@ function ManualCharacterization({ videoId, selection, projects, saving, assignEr
     : destLoading ? "Loading…" : destScenes.length ? "Select scene…" : "No scenes in project";
   const visibleMessage = addMessage && detail && addMessage.videoId === detail.video_id ? addMessage : null;
 
-  let body;
-  if (videoId == null) {
-    body = React.createElement("div", { className: "mc-empty" }, "Select a video");
-  } else if (selection.loading && !detail) {
-    body = React.createElement("div", { className: "mc-empty" }, "Loading…");
-  } else if (selection.error) {
-    body = React.createElement("div", { className: "meta warn" }, selection.error);
-  } else if (detail) {
-    body = React.createElement("div", { className: "mc-body" },
-      React.createElement("div", { className: "field" },
-        React.createElement("label", { htmlFor: "vrbe-mc-project" }, "Assigned project"),
-        React.createElement("select", {
-          id: "vrbe-mc-project",
-          value: String(detail.project_id ?? ""),
-          disabled: saving,
-          onChange: (e) => onAssign(e.target.value),
-        },
-          React.createElement("option", { value: "" }, "Unassigned"),
-          projects.map((p) => React.createElement("option", { key: p.id, value: String(p.id) }, p.title))
-        ),
-        assignError && React.createElement("div", { className: "meta warn" }, assignError)
-      ),
-      React.createElement("div", { className: "mc-usage" },
-        React.createElement("label", { title: "Scenes that use this video; separate from its assigned project" }, "Used in scenes"),
-        usages.length === 0
-          ? React.createElement("div", { className: "mc-empty" }, "Not used in any project scene.")
-          : React.createElement("ul", { className: "mc-usage-list" },
-              usages.map((u) => React.createElement("li", { key: u.scene_clip_id },
-                `${u.project_title} › ${u.scene_title} • ${fmtTimecode(u.start_s)} → ${fmtTimecode(u.end_s)}`
-              ))
-            )
-      ),
-      React.createElement("div", { className: "mc-add" },
-        React.createElement("div", { className: "field" },
-          React.createElement("label", { htmlFor: "vrbe-mc-dest-project" }, "Add to project"),
-          React.createElement("select", {
-            id: "vrbe-mc-dest-project",
-            value: destProjectId,
-            onChange: (e) => chooseDestProject(e.target.value),
-          },
-            React.createElement("option", { value: "" }, "Select project…"),
-            projects.map((p) => React.createElement("option", { key: p.id, value: String(p.id) }, p.title))
-          )
-        ),
-        React.createElement("div", { className: "field" },
-          React.createElement("label", { htmlFor: "vrbe-mc-dest-scene" }, "Scene"),
-          React.createElement("select", {
-            id: "vrbe-mc-dest-scene",
-            value: destSceneId,
-            disabled: !destProjectId || destLoading,
-            onChange: (e) => setDestSceneId(e.target.value),
-          },
-            React.createElement("option", { value: "" }, sceneSelectPlaceholder),
-            destScenes.map((s, i) => React.createElement("option", { key: s.id, value: String(s.id) }, `${i + 1}. ${s.title || "Untitled scene"}`))
-          )
-        ),
-        React.createElement("div", { className: "mc-add-actions" },
-          React.createElement("button", { className: "primary", type: "button", onClick: addToScene, disabled: addSaving }, "Add"),
-          visibleMessage && React.createElement("span", { className: `mc-message ${visibleMessage.kind}` }, visibleMessage.text)
-        ),
-        destError && React.createElement("div", { className: "meta warn" }, destError)
+  const commonLabel = assignCommon === null ? "Loading…"
+    : assignCommon === "mixed" ? "Mixed"
+      : assignCommon === "" ? "Unassigned"
+        : (projects.find((p) => String(p.id) === assignCommon) || {}).title || `Project ${assignCommon}`;
+  const assignDisabled = saving || assignLookup.loading || assignCommon === null
+    || draftProject === "mixed" || draftProject === assignCommon;
+
+  // Project assignment is independent of scene usage; the button applies the draft to every selected video.
+  const assignPane = React.createElement("div", { className: "mc-assign" },
+    React.createElement("div", { className: "field" },
+      React.createElement("label", { htmlFor: "vrbe-mc-project" }, "Project Assignment"),
+      React.createElement("select", {
+        id: "vrbe-mc-project",
+        value: draftProject,
+        disabled: saving || assignLookup.loading || assignCommon === null,
+        onChange: (e) => setDraftProject(e.target.value),
+      },
+        assignCommon === "mixed" && React.createElement("option", { value: "mixed", disabled: true }, "Mixed"),
+        React.createElement("option", { value: "" }, "Unassigned"),
+        projects.map((p) => React.createElement("option", { key: p.id, value: String(p.id) }, p.title))
       )
-    );
-  }
+    ),
+    React.createElement("button", {
+      className: "secondary",
+      type: "button",
+      onClick: () => onAssign(draftProject),
+      disabled: assignDisabled,
+    }, "Assign Project"),
+    assignLookup.error && React.createElement("div", { className: "meta warn" }, assignLookup.error),
+    message && React.createElement("div", { className: `mc-message ${message.kind}` }, message.text)
+  );
+
+  const usagePane = React.createElement("div", { className: "mc-usage" },
+    React.createElement("label", { title: "Scenes that use this video; separate from its assigned project" }, "Used in scenes"),
+    usages.length === 0
+      ? React.createElement("div", { className: "mc-empty" }, "Not used in any project scene.")
+      : React.createElement("ul", { className: "mc-usage-list" },
+          usages.map((u) => React.createElement("li", { key: u.scene_clip_id },
+            `${u.project_title} › ${u.scene_title} • ${fmtTimecode(u.start_s)} → ${fmtTimecode(u.end_s)}`
+          ))
+        )
+  );
+
+  const addPane = React.createElement("div", { className: "mc-add" },
+    React.createElement("div", { className: "field" },
+      React.createElement("label", { htmlFor: "vrbe-mc-dest-project" }, "Add to project"),
+      React.createElement("select", {
+        id: "vrbe-mc-dest-project",
+        value: destProjectId,
+        onChange: (e) => chooseDestProject(e.target.value),
+      },
+        React.createElement("option", { value: "" }, "Select project…"),
+        projects.map((p) => React.createElement("option", { key: p.id, value: String(p.id) }, p.title))
+      )
+    ),
+    React.createElement("div", { className: "field" },
+      React.createElement("label", { htmlFor: "vrbe-mc-dest-scene" }, "Scene"),
+      React.createElement("select", {
+        id: "vrbe-mc-dest-scene",
+        value: destSceneId,
+        disabled: !destProjectId || destLoading,
+        onChange: (e) => setDestSceneId(e.target.value),
+      },
+        React.createElement("option", { value: "" }, sceneSelectPlaceholder),
+        destScenes.map((s, i) => React.createElement("option", { key: s.id, value: String(s.id) }, `${i + 1}. ${s.title || "Untitled scene"}`))
+      )
+    ),
+    React.createElement("div", { className: "mc-add-actions" },
+      React.createElement("button", { className: "primary", type: "button", onClick: addToScene, disabled: addSaving }, "Add to Scene"),
+      visibleMessage && React.createElement("span", { className: `mc-message ${visibleMessage.kind}` }, visibleMessage.text)
+    ),
+    destError && React.createElement("div", { className: "meta warn" }, destError)
+  );
+
+  // Multi-selection shows a compact summary only; per-video usage and Add to Scene need a single video.
+  const summaryPane = React.createElement("div", { className: "mc-usage" },
+    React.createElement("label", null, "Selection"),
+    React.createElement("div", { className: "mc-summary" }, `${selectedIds.length} videos selected`),
+    React.createElement("div", { className: "mc-empty" }, `Assigned project: ${commonLabel}`),
+    React.createElement("div", { className: "mc-empty" }, "Select a single video to view scene usage or add it to a scene.")
+  );
+
+  let detailPanes;
+  if (!single) detailPanes = [summaryPane];
+  else if (selection.error) detailPanes = [React.createElement("div", { className: "meta warn" }, selection.error)];
+  else if (!detail) detailPanes = [React.createElement("div", { className: "mc-empty" }, "Loading…")];
+  else detailPanes = [usagePane, addPane];
+
+  const body = selectedIds.length === 0
+    ? React.createElement("div", { className: "mc-empty" }, "Select a video")
+    : React.createElement("div", { className: `mc-body${single ? "" : " multi"}` }, assignPane, ...detailPanes);
 
   return React.createElement("section", { className: "mc-panel" },
     React.createElement("div", { className: "mc-head" },
       React.createElement("span", { className: "mc-title" }, "Manual characterization"),
+      selectedIds.length > 0 && React.createElement("span", { className: "mc-count" }, `${selectedIds.length} selected`),
       detail && React.createElement("span", { className: "mc-filename", title: detail.filename }, detail.filename)
     ),
     body
@@ -1179,11 +1276,19 @@ function App() {
   const [data, setData] = useState({ items: [], total_results: 0, total_pages: 0, page: 1 });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  // Playback (activeVideoId) is kept separate from selection (selState).
   const [activeVideoId, setActiveVideoId] = useState(null);
-  const [selectedVideoId, setSelectedVideoId] = useState(null);
+  const [selState, setSelState] = useState({ ids: [], anchor: null });
   const [selection, setSelection] = useState(EMPTY_SELECTION);
+  const [assignLookup, setAssignLookup] = useState(EMPTY_ASSIGNMENTS);
   const [assignSaving, setAssignSaving] = useState(false);
-  const [assignError, setAssignError] = useState("");
+  const [assignMessage, setAssignMessage] = useState(null);
+
+  const selectedIds = selState.ids;
+  const selectedKey = selectedIds.join(",");
+  const singleId = selectedIds.length === 1 ? selectedIds[0] : null;
+  const displayedIds = useMemo(() => data.items.map((it) => it.video_id), [data.items]);
+  const assignCommon = useMemo(() => commonAssignment(selectedIds, assignLookup.byId), [selectedKey, assignLookup]);
 
   const loadProjects = useCallback(async () => {
     try {
@@ -1200,18 +1305,17 @@ function App() {
     if (activeTab === "vrbe") loadProjects();
   }, [activeTab, loadProjects]);
 
-  // Selection persists across searches; only the detail and usage are reloaded here.
+  // Detail and usage load only for a single selected video; multi-selections use the lookup below.
   useEffect(() => {
-    setAssignError("");
-    if (selectedVideoId == null) {
+    if (singleId == null) {
       setSelection(EMPTY_SELECTION);
       return;
     }
     let cancelled = false;
     setSelection({ ...EMPTY_SELECTION, loading: true });
     Promise.all([
-      apiJson(`/api/videos/${selectedVideoId}`),
-      apiJson(`/api/videos/${selectedVideoId}/usage`),
+      apiJson(`/api/videos/${singleId}`),
+      apiJson(`/api/videos/${singleId}/usage`),
     ])
       .then(([detail, usage]) => {
         if (!cancelled) setSelection({ loading: false, detail, usages: usage.usages, error: "" });
@@ -1220,7 +1324,30 @@ function App() {
         if (!cancelled) setSelection({ ...EMPTY_SELECTION, error: err.message || "Could not load video" });
       });
     return () => { cancelled = true; };
-  }, [selectedVideoId]);
+  }, [singleId]);
+
+  // Looks up the assigned project for every selected video (used for "Mixed" and the dropdown value).
+  useEffect(() => {
+    setAssignMessage(null);
+    if (!selectedIds.length) {
+      setAssignLookup(EMPTY_ASSIGNMENTS);
+      return undefined;
+    }
+    let cancelled = false;
+    setAssignLookup({ ...EMPTY_ASSIGNMENTS, loading: true });
+    apiJson("/api/videos/project-assignments/lookup", { method: "POST", body: { video_ids: selectedIds } })
+      .then((res) => {
+        if (cancelled) return;
+        const byId = {};
+        (res.items || []).forEach((it) => { byId[it.video_id] = it; });
+        setAssignLookup({ loading: false, error: "", byId });
+      })
+      .catch((err) => {
+        if (!cancelled) setAssignLookup({ loading: false, error: err.message || "Could not load assignments", byId: {} });
+      });
+    return () => { cancelled = true; };
+  }, [selectedKey]);
+
 
   // Re-reads usage after a clip is added; errors propagate so the panel can report them.
   const refreshUsage = useCallback(async (videoId) => {
@@ -1267,33 +1394,64 @@ function App() {
     }
   }, [query, recordedPreset, uploadedPreset, camera, projectFilter]);
 
+  const selectCard = useCallback((videoId, mods) => {
+    setSelState((prev) => applyCardSelection(prev, videoId, mods, displayedIds));
+  }, [displayedIds]);
+
+  const selectAllOnPage = () => {
+    setSelState((prev) => ({
+      ids: unionIds(prev.ids, displayedIds),
+      anchor: prev.anchor != null && displayedIds.includes(prev.anchor) ? prev.anchor : (displayedIds[0] ?? null),
+    }));
+  };
+
+  const clearSelection = () => setSelState({ ids: [], anchor: null });
+
+  // Bulk assignment for the selected videos (one or many). Scene clips are never touched.
   const assignProject = async (value) => {
-    if (!selection.detail) return;
-    const videoId = selection.detail.video_id;
+    const ids = selectedIds;
+    if (!ids.length) return;
     const projectId = value === "" ? null : Number(value);
     setAssignSaving(true);
-    setAssignError("");
+    setAssignMessage(null);
     try {
-      const detail = await apiJson(`/api/videos/${videoId}/project`, {
+      const res = await apiJson("/api/videos/project-assignments", {
         method: "PUT",
-        body: { project_id: projectId },
+        body: { video_ids: ids, project_id: projectId },
       });
-      setSelection((prev) => (prev.detail && prev.detail.video_id === videoId ? { ...prev, detail } : prev));
+      const title = res.assigned_project_title || null;
+      const idSet = new Set(ids);
+      setAssignLookup((prev) => {
+        const byId = { ...prev.byId };
+        ids.forEach((id) => {
+          byId[id] = { video_id: id, project_id: projectId, assigned_project_title: title };
+        });
+        return { ...prev, byId };
+      });
+      setSelection((prev) => (prev.detail && idSet.has(prev.detail.video_id)
+        ? { ...prev, detail: { ...prev.detail, project_id: projectId, assigned_project_title: title } }
+        : prev));
       setData((prev) => ({
         ...prev,
-        items: prev.items.map((it) => (it.video_id === videoId
-          ? { ...it, project_id: detail.project_id, assigned_project_title: detail.assigned_project_title }
+        items: prev.items.map((it) => (idSet.has(it.video_id)
+          ? { ...it, project_id: projectId, assigned_project_title: title }
           : it)),
       }));
-      const matchesFilter = projectFilter === "all"
-        || (projectFilter === "unassigned" ? detail.project_id == null : String(detail.project_id) === projectFilter);
-      if (!matchesFilter) runSearch(page);
+      setAssignMessage({
+        kind: "ok",
+        text: projectId == null
+          ? `Unassigned ${ids.length} video${ids.length === 1 ? "" : "s"}.`
+          : `Assigned ${ids.length} video${ids.length === 1 ? "" : "s"} to ${title || "project"}.`,
+      });
+      // With a project filter active, videos may have entered or left the result set.
+      if (projectFilter !== "all") runSearch(page);
     } catch (err) {
-      setAssignError(err.message || "Could not update project");
+      setAssignMessage({ kind: "warn", text: `Assignment failed: ${err.message || "unknown error"}` });
     } finally {
       setAssignSaving(false);
     }
   };
+
 
   useEffect(() => {
     runSearch(1);
@@ -1398,11 +1556,13 @@ function App() {
           ),
 
           React.createElement(ManualCharacterization, {
-            videoId: selectedVideoId,
+            selectedIds,
             selection,
+            assignLookup,
+            assignCommon,
             projects,
             saving: assignSaving,
-            assignError,
+            message: assignMessage,
             onAssign: assignProject,
             onClipAdded: refreshUsage,
           })
@@ -1410,6 +1570,20 @@ function App() {
 
         React.createElement("div", { className: "panel-footer" },
           React.createElement("div", { className: "status-row" }, resultLabel),
+          React.createElement("div", { className: "selection-actions" },
+            React.createElement("button", {
+              className: "secondary",
+              type: "button",
+              onClick: selectAllOnPage,
+              disabled: loading || !data.items.length,
+            }, "Select All on Page"),
+            React.createElement("button", {
+              className: "secondary",
+              type: "button",
+              onClick: clearSelection,
+              disabled: !selectedIds.length,
+            }, "Clear Selection")
+          ),
           React.createElement("div", { className: "pagination" },
             React.createElement("button", { className: "secondary", type: "button", onClick: () => runSearch(page - 1), disabled: !canPrev }, "Prev"),
             React.createElement("span", null, `${page} / ${Math.max(1, data.total_pages || 1)}`),
@@ -1424,8 +1598,8 @@ function App() {
             key: `${item.video_id}-${item.clip_start_s}`,
             item,
             isActive: activeVideoId === item.video_id,
-            isSelected: selectedVideoId === item.video_id,
-            onSelect: setSelectedVideoId,
+            isSelected: selectedIds.includes(item.video_id),
+            onSelect: selectCard,
             onActivate: setActiveVideoId,
             onDeactivate: () => setActiveVideoId(null),
           }))

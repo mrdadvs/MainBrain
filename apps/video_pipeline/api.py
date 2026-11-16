@@ -111,6 +111,15 @@ class VideoProjectAssign(BaseModel):
     project_id: Optional[int]  # null unassigns the video
 
 
+class VideoProjectBulkAssign(BaseModel):
+    video_ids: list[int]
+    project_id: Optional[int]
+
+
+class VideoIdsBody(BaseModel):
+    video_ids: list[int]
+
+
 class SearchResultsPage(BaseModel):
     page: int
     page_size: int
@@ -592,6 +601,66 @@ def assign_video_project(video_id: int, body: VideoProjectAssign):
         video = _load_video_detail(video_id, db)
 
     return video
+
+
+@app.put("/api/videos/project-assignments")
+def bulk_assign_video_projects(body: VideoProjectBulkAssign):
+    """Assign many videos to one project (or unassign them) in a single transaction.
+
+    Project assignment never touches scene_clips.
+    """
+    video_ids = list(dict.fromkeys(body.video_ids))
+    if not video_ids:
+        raise HTTPException(status_code=400, detail="No videos selected")
+    with get_db() as db:
+        title = None
+        if body.project_id is not None:
+            title = db.execute(
+                text("SELECT title FROM projects WHERE id = :id"), {"id": body.project_id}
+            ).scalar()
+            if title is None:
+                raise HTTPException(status_code=404, detail="Project not found")
+
+        found = set(
+            db.execute(
+                text("SELECT id FROM videos WHERE id = ANY(:ids)"), {"ids": video_ids}
+            ).scalars().all()
+        )
+        missing = [vid for vid in video_ids if vid not in found]
+        if missing:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Video not found: {', '.join(str(v) for v in missing[:10])}",
+            )
+
+        db.execute(
+            text("UPDATE videos SET project_id = :project_id WHERE id = ANY(:ids)"),
+            {"project_id": body.project_id, "ids": video_ids},
+        )
+        db.commit()
+
+    return {
+        "updated_count": len(video_ids),
+        "project_id": body.project_id,
+        "assigned_project_title": title,
+    }
+
+
+@app.post("/api/videos/project-assignments/lookup")
+def lookup_video_project_assignments(body: VideoIdsBody):
+    """Assigned project for each requested video; used to summarise multi-selections."""
+    video_ids = list(dict.fromkeys(body.video_ids))
+    if not video_ids:
+        return {"items": []}
+    with get_db() as db:
+        rows = db.execute(text("""
+            SELECT v.id AS video_id, v.project_id, p.title AS assigned_project_title
+            FROM videos v
+            LEFT JOIN projects p ON p.id = v.project_id
+            WHERE v.id = ANY(:ids)
+            ORDER BY v.id
+        """), {"ids": video_ids}).mappings().all()
+    return {"items": [dict(row) for row in rows]}
 
 
 @app.get("/api/videos/{video_id}/usage")

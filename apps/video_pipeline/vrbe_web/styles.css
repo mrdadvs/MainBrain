@@ -202,6 +202,46 @@ body {
   width: 100%;
 }
 
+.mc-body.multi {
+  grid-template-columns: minmax(200px, 1fr) minmax(0, 1.5fr);
+}
+
+.mc-assign {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  min-width: 0;
+}
+
+.mc-assign button.secondary {
+  justify-self: start;
+  padding: 4px 12px;
+  font-size: 12px;
+}
+
+.mc-count {
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.mc-summary {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.selection-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.selection-actions button.secondary {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
 .mc-add {
   display: grid;
   gap: 6px;
@@ -324,6 +364,7 @@ button:disabled {
 }
 
 .card {
+  position: relative;
   border: 1px solid var(--border);
   border-radius: 10px;
   overflow: hidden;
@@ -332,7 +373,31 @@ button:disabled {
 
 .card.selected {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+  background: #1a2640;
+}
+
+.card-check {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  background: rgba(9, 13, 20, 0.75);
+  cursor: pointer;
+}
+
+.card-check input {
+  margin: 0;
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  pointer-events: none;
 }
 
 .thumb-btn {
@@ -342,6 +407,11 @@ button:disabled {
   background: #090d14;
   cursor: pointer;
   display: block;
+}
+
+.thumb-btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .thumb-img,
@@ -611,22 +681,29 @@ button.danger {
 
 .clip-list {
   display: grid;
-  gap: 6px;
-}
-
-.clip-item {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: #0f141d;
-  overflow: hidden;
-}
-
-.clip-row {
-  display: grid;
-  grid-template-columns: auto 132px minmax(0, 1fr) auto;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: 10px;
   align-items: start;
-  padding: 6px;
+}
+
+/* Clip cards reuse the VRBE .card and .thumb-btn styles. This only sets the header row and drop targets. */
+.clip-item {
+  min-width: 0;
+}
+
+.clip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.clip-filename {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .drag-handle {
@@ -652,40 +729,6 @@ button.danger {
   box-shadow: inset -3px 0 0 0 var(--accent);
 }
 
-.clip-item.drop-before {
-  box-shadow: 0 -3px 0 0 var(--accent);
-}
-
-.clip-item.drop-after {
-  box-shadow: 0 3px 0 0 var(--accent);
-}
-
-.clip-thumb-btn {
-  border-radius: 6px;
-  overflow: hidden;
-}
-
-.clip-thumb-btn:disabled {
-  cursor: default;
-  opacity: 0.8;
-}
-
-.clip-info {
-  min-width: 0;
-}
-
-.clip-info .filename {
-  margin-bottom: 3px;
-}
-
-.clip-info .meta {
-  margin-bottom: 4px;
-}
-
-.clip-info .meta.error {
-  color: #f08b8b;
-}
-
 .clip-type {
   display: inline-block;
   font-size: 11px;
@@ -704,6 +747,14 @@ button.danger {
 .clip-type.b-roll {
   color: #d9c7ff;
   border-color: #5a4a7a;
+}
+
+.clip-item.drop-before {
+  box-shadow: inset 3px 0 0 0 var(--accent);
+}
+
+.clip-item.drop-after {
+  box-shadow: inset -3px 0 0 0 var(--accent);
 }
 
 .clip-note {
@@ -727,32 +778,8 @@ button.clip-remove {
 }
 
 .clip-confirm {
-  margin: 0 6px 6px;
-}
-
-.clip-preview {
-  display: grid;
-  gap: 6px;
-  padding: 0 6px 6px;
-}
-
-.clip-player {
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  background: #000;
-  display: block;
-  border-radius: 6px;
-}
-
-.clip-preview-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.clip-preview-footer .meta {
   margin: 0;
+  padding: 0 10px 10px;
 }
 
 @media (max-width: 900px) {
