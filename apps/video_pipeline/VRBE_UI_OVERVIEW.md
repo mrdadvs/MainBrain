@@ -11,9 +11,10 @@ Implemented scope:
 - Inline clip playback (no modal/popout)
 - Pagination for large catalogs
 - Project Design tab: select a project, add/edit/delete scenes (autosave to PostgreSQL), show per-scene clip counts
+- Project Design clip list per scene: thumbnail, filename, timecodes, duration, A/B-roll, note; click to preview from `start_s` (stops at `end_s`); remove a scene clip (association only)
 
 Out of scope for this phase:
-- Clip assignment or clip editing in Project Design
+- Adding clips from VRBE, clip editing, or clip reordering in Project Design
 - Manual characterization workflows
 - Drag/drop sequencing and scene reordering
 - Proxy generation logic
@@ -55,10 +56,16 @@ Project assignment (PostgreSQL `videos.project_id` is authoritative; `videos.pro
 Uses the existing project endpoints. PostgreSQL is the only store (no NAS JSON, no Save/Load buttons):
 - `GET /api/projects` populates the project selector.
 - `POST /api/projects` (New Project) creates a project, which is then selected.
-- `GET /api/projects/{id}` loads scenes in `sort_order`, with each scene's clips (the UI shows `clips.length`).
+- `GET /api/projects/{id}` loads scenes in `sort_order`, with each scene's clips in `sort_order`.
 - `POST /api/projects/{id}/scenes` adds a scene.
 - `PATCH /api/scenes/{id}` autosaves title, script, and notes (700 ms debounce, plus flush on blur).
 - `DELETE /api/scenes/{id}` deletes a scene after confirmation. Its scene clips are removed. Videos are not.
+
+Scene clips:
+- Each clip row shows the thumbnail (`thumbnail_url`, falling back to the video thumbnail, then a placeholder), filename (basename of `video_path`), `start_seconds` → `end_seconds`, duration, A-roll/B-roll, and note.
+- Video availability comes from `GET /api/videos/{video_id}` (`proxy_ready`, `proxy_url`). Clips without a ready proxy show "Proxy pending" and their thumbnail is disabled.
+- Clicking the thumbnail previews the clip in an inline `<video>` that uses the existing `proxy_url`. It seeks to `start_seconds`, pauses near `end_seconds`, and scrubbing past the end keeps playing.
+- The `-` button asks for inline confirmation, then calls `DELETE /api/scene-clips/{id}`. It removes only the association. The video and its media are never deleted.
 
 Backend result filtering currently includes only ready items:
 - `has_transcript = true`
@@ -106,7 +113,7 @@ UI shows this as **Proxy pending** and disables play for that card.
 - Page size default: `24`
 - Tabs shown:
   - VRBE (search)
-  - Project Design (project selector, scenes editor)
+  - Project Design (project selector, scenes editor, per-scene clip list with preview and remove)
 
 ## Safe extension points for next phase
 

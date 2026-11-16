@@ -23,6 +23,15 @@ function fmtSeconds(seconds) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+// Centisecond precision so that clip boundaries are readable (e.g. 0:24.39).
+function fmtTimecode(seconds) {
+  const cs = Math.round(Math.max(0, Number(seconds) || 0) * 100);
+  const h = Math.floor(cs / 360000);
+  const m = Math.floor((cs % 360000) / 6000);
+  const ss = `${String(Math.floor((cs % 6000) / 100)).padStart(2, "0")}.${String(cs % 100).padStart(2, "0")}`;
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
 function VideoCard({ item, isActive, onActivate, onDeactivate }) {
   const videoRef = useRef(null);
 
@@ -118,7 +127,165 @@ function saveStatusView(state) {
   return { text: "", cls: "save-status" };
 }
 
-function SceneCard({ scene, index, onSaveBegin, onSaveEnd, onDelete }) {
+function ClipThumb({ candidates, alt }) {
+  const [failed, setFailed] = useState(() => new Set());
+  const src = candidates.find((url) => url && !failed.has(url));
+  if (!src) {
+    return React.createElement("div", { className: "thumb-placeholder" }, "No thumbnail");
+  }
+  return React.createElement("img", {
+    className: "thumb-img",
+    src,
+    alt,
+    loading: "lazy",
+    onError: () => setFailed((prev) => new Set(prev).add(src)),
+  });
+}
+
+// Plays the proxy from start_s and pauses at end_s. Scrubbing past end_s turns the stop off;
+// scrubbing back inside the clip turns it on again.
+function ClipPlayer({ src, startS, endS, onClose }) {
+  const videoRef = useRef(null);
+  const stopAtEndRef = useRef(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return undefined;
+    const handleLoaded = () => {
+      video.currentTime = Math.max(0, startS);
+      video.play().catch(() => {});
+    };
+    const handleSeeked = () => {
+      stopAtEndRef.current = video.currentTime < endS;
+    };
+    const handleTimeUpdate = () => {
+      if (stopAtEndRef.current && video.currentTime >= endS) video.pause();
+    };
+    const handlePlay = () => {
+      if (video.currentTime >= endS) stopAtEndRef.current = false;
+    };
+    video.addEventListener("loadedmetadata", handleLoaded);
+    video.addEventListener("seeked", handleSeeked);
+    video.addEventListener("timeupdate", handleTimeUpdate);
+    video.addEventListener("play", handlePlay);
+    return () => {
+      video.removeEventListener("loadedmetadata", handleLoaded);
+      video.removeEventListener("seeked", handleSeeked);
+      video.removeEventListener("timeupdate", handleTimeUpdate);
+      video.removeEventListener("play", handlePlay);
+    };
+  }, [startS, endS]);
+
+  return React.createElement(
+    "div",
+    { className: "clip-preview" },
+    error
+      ? React.createElement("div", { className: "pd-message error" }, error)
+      : React.createElement("video", {
+          className: "clip-player",
+          ref: videoRef,
+          controls: true,
+          preload: "metadata",
+          src,
+          onError: () => setError("Preview unavailable: the proxy could not be loaded."),
+        }),
+    React.createElement(
+      "div",
+      { className: "clip-preview-footer" },
+      React.createElement("span", { className: "meta" }, `Preview ${fmtTimecode(startS)} → ${fmtTimecode(endS)}`),
+      React.createElement("button", { className: "secondary", type: "button", onClick: onClose }, "Close preview")
+    )
+  );
+}
+
+function ClipItem({ clip, detail, ui }) {
+  const filename = clip.video_path ? clip.video_path.split(/[\\/]/).pop() : `Video ${clip.video_id}`;
+  const data = detail && detail.data;
+  const proxyReady = Boolean(data && data.proxy_ready && data.proxy_url);
+  const previewing = ui.preview !== null && ui.preview.clipId === clip.id;
+  const confirming = ui.pendingRemoveClipId === clip.id;
+  const duration = Math.max(0, clip.end_seconds - clip.start_seconds);
+  const isARoll = clip.clip_type === "A-roll";
+
+  let availability = null;
+  if (!proxyReady) {
+    if (!detail) availability = { text: "Loading video…", cls: "meta" };
+    else if (detail.error) availability = { text: "Video details unavailable", cls: "meta error" };
+    else availability = { text: "Proxy pending", cls: "meta warn" };
+  }
+
+  let previewTitle = "Preview clip";
+  if (!proxyReady) previewTitle = availability.text;
+
+  return React.createElement(
+    "div",
+    { className: "clip-item" },
+    React.createElement(
+      "div",
+      { className: "clip-row" },
+      React.createElement(
+        "button",
+        {
+          className: "thumb-btn clip-thumb-btn",
+          type: "button",
+          disabled: !proxyReady,
+          title: previewTitle,
+          onClick: () => ui.onPreview(clip),
+        },
+        React.createElement(ClipThumb, {
+          candidates: [clip.thumbnail_url, data && data.thumbnail_url],
+          alt: filename,
+        })
+      ),
+      React.createElement(
+        "div",
+        { className: "clip-info" },
+        React.createElement("div", { className: "filename", title: filename }, filename),
+        React.createElement(
+          "div",
+          { className: "meta" },
+          `${fmtTimecode(clip.start_seconds)} → ${fmtTimecode(clip.end_seconds)} • ${duration.toFixed(2)} s`
+        ),
+        React.createElement(
+          "span",
+          { className: `clip-type ${isARoll ? "a-roll" : "b-roll"}` },
+          isARoll ? "A-roll" : "B-roll"
+        ),
+        clip.note ? React.createElement("div", { className: "clip-note" }, clip.note) : null,
+        availability ? React.createElement("div", { className: availability.cls }, availability.text) : null
+      ),
+      React.createElement("button", {
+        className: "clip-remove",
+        type: "button",
+        title: "Remove clip from scene",
+        "aria-label": `Remove clip ${filename} from scene`,
+        disabled: ui.busy,
+        onClick: () => ui.onRequestRemove(clip),
+      }, "-")
+    ),
+    confirming
+      ? React.createElement(
+          "div",
+          { className: "pd-inline-form clip-confirm" },
+          React.createElement("span", { className: "pd-message" }, "Remove this clip from the scene? The video and its media are not deleted."),
+          React.createElement("button", { className: "danger", type: "button", onClick: () => ui.onConfirmRemove(clip), disabled: ui.busy }, "Remove clip"),
+          React.createElement("button", { className: "secondary", type: "button", onClick: ui.onCancelRemove, disabled: ui.busy }, "Cancel")
+        )
+      : null,
+    previewing && proxyReady
+      ? React.createElement(ClipPlayer, {
+          key: `${clip.id}-${ui.preview.nonce}`,
+          src: data.proxy_url,
+          startS: clip.start_seconds,
+          endS: clip.end_seconds,
+          onClose: ui.onClosePreview,
+        })
+      : null
+  );
+}
+
+function SceneCard({ scene, index, clipUi, onSaveBegin, onSaveEnd, onDelete }) {
   const [draft, setDraft] = useState(() => ({
     title: scene.title || "",
     script_text: scene.script_text || "",
@@ -229,8 +396,35 @@ function SceneCard({ scene, index, onSaveBegin, onSaveEnd, onDelete }) {
         onChange: (e) => updateField("notes", e.target.value),
         onBlur: flush,
       })
+    ),
+    React.createElement(
+      "div",
+      { className: "scene-clips" },
+      React.createElement("div", { className: "scene-clips-title" }, "Clips"),
+      clipCount === 0
+        ? React.createElement("div", { className: "pd-message" }, "No clips assigned to this scene.")
+        : React.createElement(
+            "div",
+            { className: "clip-list" },
+            scene.clips.map((clip) => React.createElement(ClipItem, {
+              key: clip.id,
+              clip,
+              detail: clipUi.details[clip.video_id],
+              ui: clipUi,
+            }))
+          )
     )
   );
+}
+
+function withoutClip(project, clipId) {
+  return {
+    ...project,
+    scenes: project.scenes.map((scene) => ({
+      ...scene,
+      clips: (scene.clips || []).filter((clip) => clip.id !== clipId),
+    })),
+  };
 }
 
 function ProjectDesign() {
@@ -247,6 +441,10 @@ function ProjectDesign() {
   const [newProjectTitle, setNewProjectTitle] = useState("");
   const [pendingDelete, setPendingDelete] = useState(null);
   const [saveState, setSaveState] = useState({ pending: 0, error: "", savedAt: null });
+  const [videoDetails, setVideoDetails] = useState({});
+  const [preview, setPreview] = useState(null);
+  const [pendingRemoveClipId, setPendingRemoveClipId] = useState(null);
+  const detailRequestsRef = useRef(new Set());
   const preferredIdRef = useRef(readStoredProjectId());
   const requestIdRef = useRef(0);
 
@@ -300,9 +498,24 @@ function ProjectDesign() {
     setProject(null);
     setActionError("");
     setPendingDelete(null);
+    setPreview(null);
+    setPendingRemoveClipId(null);
     storeProjectId(id);
     loadProject(id);
   }, [loadProject]);
+
+  // Each video's details are fetched once per page session. Failures are recorded and not retried.
+  useEffect(() => {
+    if (!project) return;
+    project.scenes.forEach((scene) => (scene.clips || []).forEach((clip) => {
+      const videoId = clip.video_id;
+      if (detailRequestsRef.current.has(videoId)) return;
+      detailRequestsRef.current.add(videoId);
+      apiJson(`/api/videos/${videoId}`)
+        .then((data) => setVideoDetails((m) => ({ ...m, [videoId]: { data } })))
+        .catch((err) => setVideoDetails((m) => ({ ...m, [videoId]: { error: err.message || "Could not load video" } })));
+    }));
+  }, [project]);
 
   const initializeProjects = useCallback(() => {
     loadProjects().then((list) => {
@@ -394,6 +607,39 @@ function ProjectDesign() {
       : ""
     : "";
 
+  // Removes only the scene_clips association. The video and its media are untouched.
+  const confirmRemoveClip = async (clip) => {
+    if (!project) return;
+    const projectId = project.id;
+    setPendingRemoveClipId(null);
+    setActionBusy(true);
+    setActionError("");
+    try {
+      await apiJson(`/api/scene-clips/${clip.id}`, { method: "DELETE" });
+      setProject((p) => (p && p.id === projectId ? withoutClip(p, clip.id) : p));
+      setPreview((pv) => (pv && pv.clipId === clip.id ? null : pv));
+    } catch (err) {
+      setActionError(err.message || "Could not remove clip");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const clipUi = {
+    details: videoDetails,
+    preview,
+    pendingRemoveClipId,
+    busy: actionBusy,
+    onPreview: (clip) => setPreview((p) => ({ clipId: clip.id, nonce: (p ? p.nonce : 0) + 1 })),
+    onClosePreview: () => setPreview(null),
+    onRequestRemove: (clip) => {
+      setActionError("");
+      setPendingRemoveClipId(clip.id);
+    },
+    onCancelRemove: () => setPendingRemoveClipId(null),
+    onConfirmRemove: confirmRemoveClip,
+  };
+
   const status = saveStatusView(saveState);
   const scenes = project ? project.scenes : [];
 
@@ -423,6 +669,7 @@ function ProjectDesign() {
         key: scene.id,
         scene,
         index,
+        clipUi,
         onSaveBegin,
         onSaveEnd,
         onDelete: handleDeleteScene,
