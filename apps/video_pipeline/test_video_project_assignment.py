@@ -432,3 +432,74 @@ def test_reorder_returns_404_for_missing_parent(conn):
     with pytest.raises(HTTPException) as clips_exc:
         api.reorder_clips(999_999_999, api.ReorderRequest(ids=[]))
     assert clips_exc.value.status_code == 404
+
+
+def test_attach_clip_returns_404_for_missing_video(conn):
+    project_id = _make_project(conn, "Scene owner")
+    scene_id = _make_scene(project_id, "Scene")
+
+    with pytest.raises(HTTPException) as exc:
+        api.attach_clip(scene_id, api.ClipAttach(video_id=999_999_999, start_s=0.0, end_s=1.0))
+    assert exc.value.status_code == 404
+    assert _order(conn, CLIPS_SQL, scene_id)[0] == []
+
+
+def test_bulk_scene_add_appends_full_videos_in_order_and_skips_full_duplicates(conn):
+    project_id = _make_project(conn, "Scene owner")
+    scene_id = _make_scene(project_id, "Scene")
+    other_project = _make_project(conn, "Assigned elsewhere")
+    v1, v2, v3 = _make_video(conn), _make_video(conn), _make_video(conn)
+    conn.execute(text("UPDATE videos SET project_id = :p WHERE id = :v"), {"p": other_project, "v": v1})
+
+    _attach_clip(scene_id, v2, 1.0)  # trimmed segment of v2 must not block its full-video add
+    api.attach_clip(scene_id, api.ClipAttach(video_id=v3, start_s=0.0, end_s=10.0))  # full v3 already present
+
+    result = api.bulk_attach_full_videos(scene_id, api.VideoIdsBody(video_ids=[v1, v2, v3, v1]))
+
+    assert [a["video_id"] for a in result["added"]] == [v1, v2]
+    assert result["already_present"] == [v3]
+    assert result["failed"] == []
+
+    rows = conn.execute(text("""
+        SELECT video_id, start_s, end_s, clip_type, note FROM scene_clips
+        WHERE scene_id = :id ORDER BY sort_order, id
+    """), {"id": scene_id}).all()
+    assert [r[0] for r in rows] == [v2, v3, v1, v2]
+    assert (rows[2][1], rows[2][2], rows[2][3], rows[2][4]) == (0, 10.0, "B-roll", "")
+
+    # Adding to a scene never changes the video's assigned project.
+    assert conn.execute(text("SELECT project_id FROM videos WHERE id = :v"), {"v": v1}).scalar() == other_project
+
+
+def test_bulk_scene_add_reports_missing_and_invalid_videos_without_blocking_valid_ones(conn):
+    project_id = _make_project(conn, "Scene owner")
+    scene_id = _make_scene(project_id, "Scene")
+    ok = _make_video(conn)
+    no_duration = _make_video(conn)
+    conn.execute(text("UPDATE videos SET duration_s = NULL WHERE id = :v"), {"v": no_duration})
+
+    result = api.bulk_attach_full_videos(
+        scene_id, api.VideoIdsBody(video_ids=[no_duration, 999_999_999, ok]))
+
+    assert [a["video_id"] for a in result["added"]] == [ok]
+    assert result["already_present"] == []
+    assert {f["video_id"]: f["reason"] for f in result["failed"]} == {
+        no_duration: "Video has no valid duration",
+        999_999_999: "Video not found",
+    }
+    assert [r[0] for r in conn.execute(text(
+        "SELECT video_id FROM scene_clips WHERE scene_id = :id ORDER BY sort_order"), {"id": scene_id})] == [ok]
+
+
+def test_bulk_scene_add_validates_scene_and_selection(conn):
+    video_id = _make_video(conn)
+    project_id = _make_project(conn, "Scene owner")
+    scene_id = _make_scene(project_id, "Scene")
+
+    with pytest.raises(HTTPException) as empty:
+        api.bulk_attach_full_videos(scene_id, api.VideoIdsBody(video_ids=[]))
+    assert empty.value.status_code == 400
+
+    with pytest.raises(HTTPException) as missing_scene:
+        api.bulk_attach_full_videos(999_999_999, api.VideoIdsBody(video_ids=[video_id]))
+    assert missing_scene.value.status_code == 404

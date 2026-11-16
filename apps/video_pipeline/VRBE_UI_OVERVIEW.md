@@ -15,10 +15,11 @@ Implemented scope:
 - Project Design clip grid per scene: VRBE-sized thumbnails with metadata below (filename, timecodes, duration, A/B-roll, note); click to play the proxy inline from `start_s` (stops at `end_s`); remove a scene clip (association only)
 - Drag-and-drop reordering of scene tabs and of clips within a scene (including moving clips between grid rows)
 - VRBE multi-selection (Ctrl/Shift/checkbox), bulk project assignment through Manual Characterization's Project Assignment section
+- Bulk Add to Scene for the current selection, and per-card `+`/`-` quick actions for the destination scene
+- Inline "+ New Project" (Project Assignment and destination dropdowns) and "+ New Scene" (destination scene dropdown) creation from VRBE
 
 Out of scope for this phase:
 - Clip editing or clip trimming
-- Per-card +/- buttons and bulk Add to Scene (Checkpoint 6C)
 - Moving clips between scenes
 - Keyboard reordering
 - Proxy generation logic
@@ -63,6 +64,7 @@ Limitations: this is filename and folder based, so it is a heuristic. Drone is u
 The VRBE tab shows a stationary top panel split into two columns (about 25% filters, 75% Manual Characterization). Only the results area scrolls.
 - Left column: transcript search, Recorded, Uploaded, Camera, Project, and Reset.
 - Right column: Manual Characterization. It shows the selected video's filename (or the selection count), the Project Assignment section, the usage list (height-constrained), and the destination project and scene selectors with an Add to Scene button.
+- Each result card has a `+` button (add to the destination scene) and a `-` button (remove from the destination scene), plus an "In scene" indicator when the video is used there.
 
 Selection (separate from playback state):
 - Normal click selects one video and clears any other selection. Its card is highlighted.
@@ -78,7 +80,23 @@ Project Assignment (in Manual Characterization):
 - Assignment is all-or-nothing. A failure leaves all videos unchanged and shows the error. Success shows "Assigned N videos to <project>." or "Unassigned N videos." and refreshes the active search. Videos that enter or leave the Project filter are reflected, and an emptied page falls back to the last available page.
 - Single-video usage (the project/scene list) is shown only when exactly one video is selected. Multi-selection shows a count summary only.
 
-Add to Scene: the destination project selector and scene selector are kept when another video is selected. Changing the destination project clears the scene selection. Add to Scene without both selected shows "Must select project/scene first." It calls `POST /api/scenes/{id}/clips` with the full video (`start_s: 0`, `end_s` = `duration_s`, `clip_type: "B-roll"`, empty note). The server appends the clip at the end of the scene. Adding a video does not change its assigned project, and the same video may be added to any number of scenes. A video with a missing or invalid `duration_s` is not added, and the UI shows a warning. After a successful add, the usage list refreshes and a success message appears. Bulk Add to Scene is planned for Checkpoint 6C.
+Destination defaults (the Add to Scene project; it does not change any video's assignment):
+- A single selected video, or several videos that share one assigned project, sets the destination project to that project. After a successful Assign Project, the destination becomes the newly assigned project.
+- Mixed or unassigned selections do not change the destination. A manual choice is kept until the next meaningful selection or assignment change, not on ordinary re-renders.
+- Changing the destination project clears the scene selection. If the project is unchanged, the selected scene is kept.
+
+Add to Scene (bulk): adds every selected video to the destination scene. Without both a project and a scene it shows "Must select project/scene first." It calls `POST /api/scenes/{id}/clips/bulk` with `{"video_ids": [...]}`, in the selection order (for a Shift range, the displayed order). Each video is added as a full-video association: `start_s: 0`, `end_s` = `duration_s`, `clip_type: "B-roll"`, empty note, appended after the scene's last clip. Videos already fully present in the scene are skipped. Trimmed segments of the same video do not block the full-video add. Videos with a missing ID or an invalid `duration_s` are reported under `failed`. The result is a summary such as "8 added, 2 already in scene." The request is transactional, so the added rows commit together. Adding a video never changes its assigned project.
+
+Per-card `+`: adds that one video to the destination scene with the same defaults and duplicate prevention. It does not change the multi-selection and does not start playback.
+
+Per-card `-`: is disabled when the video is not used in the destination scene. If the video has several associations in that scene, a chooser lists each one's start and end time. A removal requires an inline confirmation, then calls `DELETE /api/scene-clips/{id}`. It removes only that association. The video and its media are never deleted, and associations in other scenes or projects are untouched.
+
+Inline creation (no need to open Project Design):
+- Project Assignment dropdown and destination project dropdown: "+ New Project" opens a compact form. The new project is created with `POST /api/projects`, all project dropdowns refresh, and it is selected. Creating a project in the Project Assignment dropdown does not assign any videos until "Assign Project" is clicked. Creating one in the destination dropdown clears the scene and does not change any video's assignment.
+- Destination scene dropdown: "+ New Scene" (requires a destination project) opens a compact form. The scene is created with `POST /api/projects/{id}/scenes`, appended to the end, and selected. No footage is added until "Add to Scene" is clicked.
+- Names are trimmed and must be non-empty and at most 200 characters. Create and Cancel buttons are provided. Duplicate submissions are blocked while a create is in progress, and Cancel creates nothing.
+
+Membership indicators come from the destination project's detail (`GET /api/projects/{id}`), not from per-card requests. They refresh after every add or remove.
 
 Each result includes `project_id` and `assigned_project_title` (null when unassigned).
 
@@ -88,6 +106,10 @@ Project assignment (PostgreSQL `videos.project_id` is authoritative; `videos.pro
 - `PUT /api/videos/project-assignments` with body `{"video_ids": [...], "project_id": <int or null>}` assigns or unassigns many videos in one transaction. If any ID is missing (404), nothing changes. Duplicate IDs are ignored.
 - `POST /api/videos/project-assignments/lookup` with body `{"video_ids": [...]}` returns each video's current assigned project (used for the "Mixed" display).
 - `GET /api/videos/{video_id}/usage` returns the assigned project plus `usages`: each scene clip that uses the video, with `project_id`, `project_title`, `scene_id`, `scene_title`, `scene_clip_id`, `start_s`, and `end_s`. Returns 404 for a missing video.
+
+Scene membership (used by Add to Scene):
+- `POST /api/scenes/{scene_id}/clips` adds one clip with caller-supplied `start_s`/`end_s`. It returns 404 for a missing scene or video and 400 for an invalid `clip_type`. The VRBE UI uses the bulk endpoint for full-video adds.
+- `POST /api/scenes/{scene_id}/clips/bulk` with `{"video_ids": [...]}` returns `{scene_id, added, already_present, failed}`. A missing or invalid video appears under `failed` with a reason, and the other videos still succeed. It returns 404 for a missing scene and 400 for an empty list.
 
 ## Project Design
 

@@ -278,6 +278,25 @@ body {
   min-width: 0;
 }
 
+.mc-create {
+  display: grid;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 7px;
+  min-width: 0;
+}
+
+.mc-create-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.mc-create-actions button {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
 .mc-usage label {
   color: var(--muted);
   font-size: 11px;
@@ -436,6 +455,68 @@ button:disabled {
 
 .card-body {
   padding: 8px 9px 10px;
+}
+
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+
+.card-action {
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #293145;
+  color: var(--text);
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.card-action.is-disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.card-badge {
+  font-size: 10px;
+  font-weight: 600;
+  color: #8fd19e;
+  border: 1px solid #3f7a52;
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.card-remove-bar {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #101622;
+}
+
+.card-remove-bar.confirm {
+  border-color: #7a3840;
+}
+
+.card-remove-text {
+  flex-basis: 100%;
+  font-size: 11px;
+  color: #c5d1e6;
+}
+
+button.compact {
+  padding: 3px 8px;
+  font-size: 11px;
 }
 
 .filename {

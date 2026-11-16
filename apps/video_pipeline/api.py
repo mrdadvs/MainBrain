@@ -144,6 +144,16 @@ def _thumb_url(sha256: str | None, start_s: float | None) -> str | None:
     return f"/thumbnails/{fname}"
 
 
+FULL_CLIP_TOLERANCE_S = 0.01
+
+
+def _is_full_clip(start_s, end_s, duration_s) -> bool:
+    """True when a clip spans the whole video (0 → duration), within a small tolerance."""
+    if duration_s is None:
+        return False
+    return abs(float(start_s)) < FULL_CLIP_TOLERANCE_S and abs(float(end_s) - float(duration_s)) < FULL_CLIP_TOLERANCE_S
+
+
 def _iso_date(value: datetime | None) -> str | None:
     if value is None:
         return None
@@ -909,6 +919,9 @@ def attach_clip(scene_id: int, body: ClipAttach):
         exists = db.execute(text("SELECT 1 FROM project_scenes WHERE id = :id"), {"id": scene_id}).scalar()
         if not exists:
             raise HTTPException(status_code=404, detail="Scene not found")
+        video_exists = db.execute(text("SELECT 1 FROM videos WHERE id = :id"), {"id": body.video_id}).scalar()
+        if not video_exists:
+            raise HTTPException(status_code=404, detail="Video not found")
 
         max_order = db.execute(text("""
             SELECT COALESCE(MAX(sort_order), -1) FROM scene_clips WHERE scene_id = :sid
@@ -940,6 +953,78 @@ def attach_clip(scene_id: int, body: ClipAttach):
         "sort_order":    row["sort_order"],
         "note":          row["note"] or "",
         "thumbnail_url": _thumb_url(sha256, body.start_s),
+    }
+
+
+@app.post("/api/scenes/{scene_id}/clips/bulk")
+def bulk_attach_full_videos(scene_id: int, body: VideoIdsBody):
+    """Append each video to a scene as a full-length B-roll clip, in one transaction.
+
+    Videos already present as a full-length clip in the scene are skipped. Videos that
+    are missing or have no valid duration are reported under `failed` without blocking
+    the rest. Project assignment is never changed.
+    """
+    video_ids = list(dict.fromkeys(body.video_ids))
+    if not video_ids:
+        raise HTTPException(status_code=400, detail="No videos selected")
+
+    with get_db() as db:
+        exists = db.execute(text("SELECT 1 FROM project_scenes WHERE id = :id"), {"id": scene_id}).scalar()
+        if not exists:
+            raise HTTPException(status_code=404, detail="Scene not found")
+
+        durations = {
+            row["id"]: row["duration_s"]
+            for row in db.execute(
+                text("SELECT id, duration_s FROM videos WHERE id = ANY(:ids)"), {"ids": video_ids}
+            ).mappings().all()
+        }
+        existing_full = {
+            row["video_id"] for row in db.execute(text("""
+                SELECT video_id, start_s, end_s FROM scene_clips
+                WHERE scene_id = :sid AND video_id = ANY(:ids)
+            """), {"sid": scene_id, "ids": video_ids}).mappings().all()
+            if _is_full_clip(row["start_s"], row["end_s"], durations.get(row["video_id"]))
+        }
+
+        already_present, failed, to_add = [], [], []
+        for vid in video_ids:
+            if vid not in durations:
+                failed.append({"video_id": vid, "reason": "Video not found"})
+                continue
+            duration = durations[vid]
+            if duration is None or not (float(duration) > 0):
+                failed.append({"video_id": vid, "reason": "Video has no valid duration"})
+                continue
+            if vid in existing_full:
+                already_present.append(vid)
+                continue
+            to_add.append((vid, float(duration)))
+
+        max_order = db.execute(text("""
+            SELECT COALESCE(MAX(sort_order), -1) FROM scene_clips WHERE scene_id = :sid
+        """), {"sid": scene_id}).scalar()
+
+        added = []
+        for offset, (vid, duration) in enumerate(to_add, start=1):
+            clip_id = db.execute(text("""
+                INSERT INTO scene_clips (scene_id, video_id, start_s, end_s, clip_type, sort_order, note)
+                VALUES (:scene_id, :video_id, 0, :end_s, 'B-roll', :sort_order, '')
+                RETURNING id
+            """), {
+                "scene_id":   scene_id,
+                "video_id":   vid,
+                "end_s":      duration,
+                "sort_order": max_order + offset,
+            }).scalar_one()
+            added.append({"video_id": vid, "scene_clip_id": clip_id})
+        db.commit()
+
+    return {
+        "scene_id": scene_id,
+        "added": added,
+        "already_present": already_present,
+        "failed": failed,
     }
 
 

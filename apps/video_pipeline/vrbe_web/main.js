@@ -71,8 +71,15 @@ function commonAssignment(ids, byId) {
   return common;
 }
 
-function VideoCard({ item, isActive, isSelected, onSelect, onActivate, onDeactivate }) {
+const NO_MEMBERSHIPS = [];
+
+function VideoCard({
+  item, isActive, isSelected, onSelect, onActivate, onDeactivate,
+  memberships, destSceneId, destSceneTitle, actionsBusy, onQuickAdd, onQuickRemove,
+}) {
   const videoRef = useRef(null);
+  // null | { choosing: true } (pick one of several uses) | { clipId } (awaiting inline confirmation)
+  const [removeStep, setRemoveStep] = useState(null);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -86,6 +93,8 @@ function VideoCard({ item, isActive, isSelected, onSelect, onActivate, onDeactiv
     return () => video.removeEventListener("loadedmetadata", handleLoaded);
   }, [isActive, item.clip_start_s]);
 
+  useEffect(() => { setRemoveStep(null); }, [destSceneId]);
+
   const clipLabel = `${fmtSeconds(item.clip_start_s)} → ${fmtSeconds(item.clip_end_s)}`;
 
   // Clicks on the card select it (Ctrl/Shift modify the selection); only a plain thumbnail click starts playback.
@@ -96,6 +105,78 @@ function VideoCard({ item, isActive, isSelected, onSelect, onActivate, onDeactiv
     if (isActive) onDeactivate();
     else onActivate(item.video_id);
   };
+
+  // Quick actions and their inline prompts must not select the card or start playback.
+  const stopEvent = (e) => e.stopPropagation();
+  const inScene = memberships.length > 0;
+  const removeClip = removeStep && removeStep.clipId != null
+    ? memberships.find((m) => m.id === removeStep.clipId) || null
+    : null;
+  const handleAdd = (e) => {
+    e.stopPropagation();
+    if (!actionsBusy) onQuickAdd(item.video_id);
+  };
+  const handleRemoveClick = (e) => {
+    e.stopPropagation();
+    if (!inScene || actionsBusy) return;
+    setRemoveStep(memberships.length === 1 ? { clipId: memberships[0].id } : { choosing: true });
+  };
+  const cancelRemove = (e) => { e.stopPropagation(); setRemoveStep(null); };
+  const confirmRemove = (e) => {
+    e.stopPropagation();
+    if (!removeClip || actionsBusy) return;
+    setRemoveStep(null);
+    onQuickRemove(removeClip.id, item.video_id);
+  };
+  const useLabel = (m) => `${fmtTimecode(m.start_seconds)} → ${fmtTimecode(m.end_seconds)}`;
+
+  const actionBar = React.createElement("div", {
+      className: "card-actions",
+      onClick: stopEvent,
+      onMouseDown: stopEvent,
+    },
+    React.createElement("button", {
+      className: `card-action${actionsBusy ? " is-disabled" : ""}`,
+      type: "button",
+      title: destSceneTitle ? `Add full video to “${destSceneTitle}”` : "Select a destination scene first",
+      "aria-label": `Add ${item.filename} to destination scene`,
+      "aria-disabled": actionsBusy,
+      onClick: handleAdd,
+    }, "+"),
+    React.createElement("button", {
+      className: `card-action${!inScene || actionsBusy ? " is-disabled" : ""}`,
+      type: "button",
+      title: inScene ? `Remove from “${destSceneTitle}”` : "Not used in the destination scene",
+      "aria-label": `Remove ${item.filename} from destination scene`,
+      "aria-disabled": !inScene || actionsBusy,
+      onClick: handleRemoveClick,
+    }, "−"),
+    inScene && React.createElement("span", {
+      className: "card-badge",
+      title: `Used in “${destSceneTitle}”`,
+    }, memberships.length > 1 ? `In scene ×${memberships.length}` : "In scene"),
+    removeStep && removeStep.choosing && React.createElement("div", { className: "card-remove-bar" },
+      React.createElement("span", { className: "card-remove-text" }, `Remove which use from “${destSceneTitle}”?`),
+      memberships.map((m) => React.createElement("button", {
+        key: m.id,
+        className: "secondary compact",
+        type: "button",
+        onClick: (e) => { e.stopPropagation(); setRemoveStep({ clipId: m.id }); },
+      }, useLabel(m))),
+      React.createElement("button", { className: "secondary compact", type: "button", onClick: cancelRemove }, "Cancel")
+    ),
+    removeClip && React.createElement("div", { className: "card-remove-bar confirm" },
+      React.createElement("span", { className: "card-remove-text" },
+        `Remove ${useLabel(removeClip)} from “${destSceneTitle}”? The video is kept.`),
+      React.createElement("button", {
+        className: "danger compact",
+        type: "button",
+        disabled: actionsBusy,
+        onClick: confirmRemove,
+      }, "Remove"),
+      React.createElement("button", { className: "secondary compact", type: "button", onClick: cancelRemove }, "Cancel")
+    )
+  );
 
   return (
     React.createElement("article", {
@@ -138,6 +219,7 @@ function VideoCard({ item, isActive, isSelected, onSelect, onActivate, onDeactiv
               : React.createElement("div", { className: "thumb-placeholder" }, "No thumbnail")
           ),
       React.createElement("div", { className: "card-body" },
+        actionBar,
         React.createElement("div", { className: "filename", title: item.filename }, item.filename),
         React.createElement("div", { className: "meta" }, `Clip ${clipLabel} • Recorded ${fmtIsoShort(item.recorded_at)} • Uploaded ${fmtIsoShort(item.uploaded_at)}`),
         !item.proxy_ready && React.createElement("div", { className: "meta warn" }, "Proxy pending"),
@@ -1077,89 +1159,128 @@ const CAMERA_OPTIONS = [
 const EMPTY_SELECTION = { loading: false, detail: null, usages: [], error: "" };
 const EMPTY_ASSIGNMENTS = { loading: false, error: "", byId: {} };
 
-function ManualCharacterization({ selectedIds, selection, assignLookup, assignCommon, projects, saving, message, onAssign, onClipAdded }) {
+const NEW_PROJECT_OPTION = "__new_project__";
+const NEW_SCENE_OPTION = "__new_scene__";
+
+// Compact name prompt shared by the New Project and New Scene options.
+function InlineNameForm({ inputId, label, placeholder, busy, error, onSubmit, onCancel }) {
+  const [name, setName] = useState("");
+  const [validation, setValidation] = useState("");
+  const submit = () => {
+    if (busy) return;
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setValidation("Enter a name.");
+      return;
+    }
+    if (trimmed.length > 200) {
+      setValidation("Name must be 200 characters or fewer.");
+      return;
+    }
+    setValidation("");
+    onSubmit(trimmed);
+  };
+  const handleKeyDown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submit();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      onCancel();
+    }
+  };
+  return React.createElement("div", { className: "mc-create" },
+    React.createElement("label", { htmlFor: inputId }, label),
+    React.createElement("input", {
+      id: inputId,
+      type: "text",
+      value: name,
+      placeholder,
+      autoFocus: true,
+      disabled: busy,
+      onChange: (e) => setName(e.target.value),
+      onKeyDown: handleKeyDown,
+    }),
+    React.createElement("div", { className: "mc-create-actions" },
+      React.createElement("button", { className: "primary", type: "button", onClick: submit, disabled: busy }, busy ? "Creating…" : "Create"),
+      React.createElement("button", { className: "secondary", type: "button", onClick: onCancel, disabled: busy }, "Cancel")
+    ),
+    (validation || error) && React.createElement("span", { className: "mc-message warn" }, validation || error)
+  );
+}
+
+function ManualCharacterization({
+  selectedIds, selection, assignLookup, assignCommon, projects, saving, message, onAssign,
+  destProjectId, destSceneId, destScenes, destLoading, destError, onChooseDestProject, onChooseDestScene,
+  sceneSaving, sceneMessage, onAddToScene, onCreateProject, onCreateScene,
+}) {
   const single = selectedIds.length === 1;
   const detail = single && selection.detail && selection.detail.video_id === selectedIds[0] ? selection.detail : null;
   const { usages } = selection;
   // Project Assignment draft: chosen in the dropdown, applied only by the Assign Project button.
   const [draftProject, setDraftProject] = useState("");
   const selectedKey = selectedIds.join(",");
-  // The component stays mounted across video selections, so destination choices persist.
-  const [destProjectId, setDestProjectId] = useState("");
-  const [destScenes, setDestScenes] = useState([]);
-  const [destSceneId, setDestSceneId] = useState("");
-  const [destLoading, setDestLoading] = useState(false);
-  const [destError, setDestError] = useState("");
-  const [addSaving, setAddSaving] = useState(false);
-  const [addMessage, setAddMessage] = useState(null);
+  // Which inline creation form is open: "assign" | "dest-project" | "dest-scene" | null.
+  const [createTarget, setCreateTarget] = useState(null);
+  const [createBusy, setCreateBusy] = useState(false);
+  const [createError, setCreateError] = useState("");
+  const createBusyRef = useRef(false);
 
   // Reset the draft to the shared assignment whenever the selection or its loaded assignment changes.
   useEffect(() => {
     setDraftProject(assignCommon ?? "");
   }, [assignCommon, selectedKey]);
 
+  // A scene-creation prompt belongs to one destination project.
   useEffect(() => {
-    setDestScenes([]);
-    setDestError("");
-    if (!destProjectId) return undefined;
-    let cancelled = false;
-    setDestLoading(true);
-    apiJson(`/api/projects/${destProjectId}`)
-      .then((project) => { if (!cancelled) setDestScenes(project.scenes || []); })
-      .catch((err) => { if (!cancelled) setDestError(err.message || "Could not load scenes"); })
-      .finally(() => { if (!cancelled) setDestLoading(false); });
-    return () => {
-      cancelled = true;
-      setDestLoading(false);
-    };
+    if (createTarget === "dest-scene") setCreateTarget(null);
   }, [destProjectId]);
 
-  const chooseDestProject = (value) => {
-    setDestProjectId(value);
-    setDestSceneId("");
+  const openCreate = (target) => {
+    setCreateTarget(target);
+    setCreateError("");
+  };
+  const closeCreate = () => {
+    setCreateTarget(null);
+    setCreateError("");
   };
 
-  // Appends the whole video (0 → duration) as a B-roll clip. Assigned project is not changed.
-  const addToScene = async () => {
-    if (!detail) return;
-    const targetVideoId = detail.video_id;
-    const showMessage = (kind, text) => setAddMessage({ videoId: targetVideoId, kind, text });
-
-    if (!destProjectId || !destSceneId) {
-      showMessage("warn", "Must select project/scene first.");
-      return;
-    }
-    const duration = detail.duration_s;
-    if (!Number.isFinite(duration) || duration <= 0) {
-      showMessage("warn", "This video has no valid duration, so the full clip cannot be added.");
-      return;
-    }
-
-    const sceneTitle = (destScenes.find((s) => String(s.id) === destSceneId) || {}).title || "scene";
-    setAddSaving(true);
-    setAddMessage(null);
+  // Creates a project or scene and selects it. Assignments and footage are not changed here.
+  const submitCreate = async (name) => {
+    if (createBusyRef.current) return;
+    createBusyRef.current = true;
+    setCreateBusy(true);
+    setCreateError("");
     try {
-      await apiJson(`/api/scenes/${destSceneId}/clips`, {
-        method: "POST",
-        body: { video_id: targetVideoId, start_s: 0, end_s: duration, clip_type: "B-roll", note: "" },
-      });
-      showMessage("ok", `Added to ${sceneTitle}.`);
-      try {
-        await onClipAdded(targetVideoId);
-      } catch (refreshErr) {
-        showMessage("warn", `Added to ${sceneTitle}, but the usage list could not be refreshed.`);
+      if (createTarget === "dest-scene") {
+        await onCreateScene(name);
+      } else {
+        const id = await onCreateProject(name);
+        if (createTarget === "assign") setDraftProject(String(id));
+        else onChooseDestProject(String(id));
       }
+      setCreateTarget(null);
     } catch (err) {
-      showMessage("warn", err.message || "Could not add clip");
+      setCreateError(err.message || "Could not create");
     } finally {
-      setAddSaving(false);
+      createBusyRef.current = false;
+      setCreateBusy(false);
     }
   };
+
+  const createForm = (inputId, label, placeholder) => React.createElement(InlineNameForm, {
+    inputId,
+    label,
+    placeholder,
+    busy: createBusy,
+    error: createError,
+    onSubmit: submitCreate,
+    onCancel: closeCreate,
+  });
 
   const sceneSelectPlaceholder = !destProjectId
     ? "Select project first"
     : destLoading ? "Loading…" : destScenes.length ? "Select scene…" : "No scenes in project";
-  const visibleMessage = addMessage && detail && addMessage.videoId === detail.video_id ? addMessage : null;
 
   const commonLabel = assignCommon === null ? "Loading…"
     : assignCommon === "mixed" ? "Mixed"
@@ -1176,11 +1297,16 @@ function ManualCharacterization({ selectedIds, selection, assignLookup, assignCo
         id: "vrbe-mc-project",
         value: draftProject,
         disabled: saving || assignLookup.loading || assignCommon === null,
-        onChange: (e) => setDraftProject(e.target.value),
+        // The "+ New Project" option opens a form and leaves the draft unchanged.
+        onChange: (e) => {
+          if (e.target.value === NEW_PROJECT_OPTION) openCreate("assign");
+          else setDraftProject(e.target.value);
+        },
       },
         assignCommon === "mixed" && React.createElement("option", { value: "mixed", disabled: true }, "Mixed"),
         React.createElement("option", { value: "" }, "Unassigned"),
-        projects.map((p) => React.createElement("option", { key: p.id, value: String(p.id) }, p.title))
+        projects.map((p) => React.createElement("option", { key: p.id, value: String(p.id) }, p.title)),
+        React.createElement("option", { value: NEW_PROJECT_OPTION }, "+ New Project")
       )
     ),
     React.createElement("button", {
@@ -1189,6 +1315,7 @@ function ManualCharacterization({ selectedIds, selection, assignLookup, assignCo
       onClick: () => onAssign(draftProject),
       disabled: assignDisabled,
     }, "Assign Project"),
+    createTarget === "assign" && createForm("vrbe-mc-new-assign-project", "New project name", "Project title"),
     assignLookup.error && React.createElement("div", { className: "meta warn" }, assignLookup.error),
     message && React.createElement("div", { className: `mc-message ${message.kind}` }, message.text)
   );
@@ -1210,48 +1337,64 @@ function ManualCharacterization({ selectedIds, selection, assignLookup, assignCo
       React.createElement("select", {
         id: "vrbe-mc-dest-project",
         value: destProjectId,
-        onChange: (e) => chooseDestProject(e.target.value),
+        onChange: (e) => {
+          if (e.target.value === NEW_PROJECT_OPTION) openCreate("dest-project");
+          else onChooseDestProject(e.target.value);
+        },
       },
         React.createElement("option", { value: "" }, "Select project…"),
-        projects.map((p) => React.createElement("option", { key: p.id, value: String(p.id) }, p.title))
+        projects.map((p) => React.createElement("option", { key: p.id, value: String(p.id) }, p.title)),
+        React.createElement("option", { value: NEW_PROJECT_OPTION }, "+ New Project")
       )
     ),
+    createTarget === "dest-project" && createForm("vrbe-mc-new-dest-project", "New project name", "Project title"),
     React.createElement("div", { className: "field" },
       React.createElement("label", { htmlFor: "vrbe-mc-dest-scene" }, "Scene"),
       React.createElement("select", {
         id: "vrbe-mc-dest-scene",
         value: destSceneId,
         disabled: !destProjectId || destLoading,
-        onChange: (e) => setDestSceneId(e.target.value),
+        onChange: (e) => {
+          if (e.target.value === NEW_SCENE_OPTION) openCreate("dest-scene");
+          else onChooseDestScene(e.target.value);
+        },
       },
         React.createElement("option", { value: "" }, sceneSelectPlaceholder),
-        destScenes.map((s, i) => React.createElement("option", { key: s.id, value: String(s.id) }, `${i + 1}. ${s.title || "Untitled scene"}`))
+        destScenes.map((s, i) => React.createElement("option", { key: s.id, value: String(s.id) }, `${i + 1}. ${s.title || "Untitled scene"}`)),
+        destProjectId && !destLoading && React.createElement("option", { value: NEW_SCENE_OPTION }, "+ New Scene")
       )
     ),
+    createTarget === "dest-scene" && createForm("vrbe-mc-new-scene", "New scene name", "Scene title"),
     React.createElement("div", { className: "mc-add-actions" },
-      React.createElement("button", { className: "primary", type: "button", onClick: addToScene, disabled: addSaving }, "Add to Scene"),
-      visibleMessage && React.createElement("span", { className: `mc-message ${visibleMessage.kind}` }, visibleMessage.text)
+      React.createElement("button", {
+        className: "primary",
+        type: "button",
+        onClick: () => onAddToScene(selectedIds),
+        disabled: sceneSaving,
+      }, selectedIds.length > 1 ? `Add ${selectedIds.length} to Scene` : "Add to Scene"),
+      sceneMessage && React.createElement("span", { className: `mc-message ${sceneMessage.kind}` }, sceneMessage.text)
     ),
     destError && React.createElement("div", { className: "meta warn" }, destError)
   );
 
-  // Multi-selection shows a compact summary only; per-video usage and Add to Scene need a single video.
+
+  // Multi-selection shows a compact summary only; per-video usage needs a single video.
   const summaryPane = React.createElement("div", { className: "mc-usage" },
     React.createElement("label", null, "Selection"),
     React.createElement("div", { className: "mc-summary" }, `${selectedIds.length} videos selected`),
     React.createElement("div", { className: "mc-empty" }, `Assigned project: ${commonLabel}`),
-    React.createElement("div", { className: "mc-empty" }, "Select a single video to view scene usage or add it to a scene.")
+    React.createElement("div", { className: "mc-empty" }, "Select a single video to view its scene usage.")
   );
 
-  let detailPanes;
-  if (!single) detailPanes = [summaryPane];
-  else if (selection.error) detailPanes = [React.createElement("div", { className: "meta warn" }, selection.error)];
-  else if (!detail) detailPanes = [React.createElement("div", { className: "mc-empty" }, "Loading…")];
-  else detailPanes = [usagePane, addPane];
+  let infoPane;
+  if (!single) infoPane = summaryPane;
+  else if (selection.error) infoPane = React.createElement("div", { className: "meta warn" }, selection.error);
+  else if (!detail) infoPane = React.createElement("div", { className: "mc-empty" }, "Loading…");
+  else infoPane = usagePane;
 
   const body = selectedIds.length === 0
     ? React.createElement("div", { className: "mc-empty" }, "Select a video")
-    : React.createElement("div", { className: `mc-body${single ? "" : " multi"}` }, assignPane, ...detailPanes);
+    : React.createElement("div", { className: `mc-body${single ? "" : " multi"}` }, assignPane, infoPane, addPane);
 
   return React.createElement("section", { className: "mc-panel" },
     React.createElement("div", { className: "mc-head" },
@@ -1283,6 +1426,18 @@ function App() {
   const [assignLookup, setAssignLookup] = useState(EMPTY_ASSIGNMENTS);
   const [assignSaving, setAssignSaving] = useState(false);
   const [assignMessage, setAssignMessage] = useState(null);
+  // Add to Scene destination. It persists across selection changes and is only reset by explicit choices or defaults.
+  const [destProjectId, setDestProjectId] = useState("");
+  const [destScenes, setDestScenes] = useState([]);
+  const [destSceneId, setDestSceneId] = useState("");
+  const [destLoading, setDestLoading] = useState(false);
+  const [destError, setDestError] = useState("");
+  const [sceneSaving, setSceneSaving] = useState(false);
+  const [sceneMessage, setSceneMessage] = useState(null);
+  const destProjectRef = useRef("");
+  // Token counter so a slow scene load for a previous project cannot overwrite the current one.
+  const destRequestRef = useRef(0);
+  const sceneBusyRef = useRef(false);
 
   const selectedIds = selState.ids;
   const selectedKey = selectedIds.join(",");
@@ -1349,11 +1504,152 @@ function App() {
   }, [selectedKey]);
 
 
-  // Re-reads usage after a clip is added; errors propagate so the panel can report them.
+  // Re-reads usage after scene membership changes; errors propagate so callers can report them.
   const refreshUsage = useCallback(async (videoId) => {
     const usage = await apiJson(`/api/videos/${videoId}/usage`);
     setSelection((prev) => (prev.detail && prev.detail.video_id === videoId ? { ...prev, usages: usage.usages } : prev));
   }, []);
+
+  // Loads the scenes of a destination project. Stale responses are dropped via the request token.
+  const loadDestScenes = useCallback(async (projectId) => {
+    const token = ++destRequestRef.current;
+    setDestLoading(true);
+    setDestError("");
+    try {
+      const project = await apiJson(`/api/projects/${projectId}`);
+      if (token !== destRequestRef.current) return null;
+      const scenes = project.scenes || [];
+      setDestScenes(scenes);
+      return scenes;
+    } catch (err) {
+      if (token === destRequestRef.current) setDestError(err.message || "Could not load scenes");
+      return null;
+    } finally {
+      if (token === destRequestRef.current) setDestLoading(false);
+    }
+  }, []);
+
+  // Changing the project clears the scene; choosing the same project keeps it.
+  const chooseDestProject = useCallback((value) => {
+    if (value === destProjectRef.current) return;
+    destProjectRef.current = value;
+    setDestProjectId(value);
+    setDestSceneId("");
+    setDestScenes([]);
+    setDestError("");
+    if (!value) {
+      destRequestRef.current += 1;
+      setDestLoading(false);
+      return;
+    }
+    loadDestScenes(value);
+  }, [loadDestScenes]);
+
+  // Default destination: a shared assigned project. Mixed or unassigned selections do not change it.
+  useEffect(() => {
+    if (assignCommon && assignCommon !== "mixed") chooseDestProject(assignCommon);
+  }, [selectedKey, assignCommon, chooseDestProject]);
+
+  const destScene = useMemo(
+    () => destScenes.find((s) => String(s.id) === destSceneId) || null,
+    [destScenes, destSceneId]
+  );
+  // Membership of the destination scene by video, built from the project detail the scene list already loaded.
+  const destMembership = useMemo(() => {
+    const byVideo = {};
+    if (destScene) {
+      (destScene.clips || []).forEach((clip) => {
+        (byVideo[clip.video_id] = byVideo[clip.video_id] || []).push(clip);
+      });
+    }
+    return byVideo;
+  }, [destScene]);
+
+  const refreshAfterSceneChange = async (projectId, videoIds) => {
+    if (destProjectRef.current === projectId) await loadDestScenes(projectId);
+    if (singleId != null && videoIds.includes(singleId)) await refreshUsage(singleId);
+  };
+
+  // Appends full-video B-roll clips in the given order. Duplicates and failures are reported, not silent.
+  const addVideosToScene = async (videoIds) => {
+    const projectId = destProjectRef.current;
+    const sceneId = destSceneId;
+    if (!projectId || !sceneId) {
+      setSceneMessage({ kind: "warn", text: "Must select project/scene first." });
+      return;
+    }
+    if (sceneBusyRef.current || !videoIds.length) return;
+    sceneBusyRef.current = true;
+    setSceneSaving(true);
+    setSceneMessage(null);
+    try {
+      const res = await apiJson(`/api/scenes/${sceneId}/clips/bulk`, {
+        method: "POST",
+        body: { video_ids: videoIds },
+      });
+      const parts = [`${res.added.length} added`];
+      if (res.already_present.length) parts.push(`${res.already_present.length} already in scene`);
+      if (res.failed.length) {
+        parts.push(`${res.failed.length} failed (${res.failed.map((f) => `video ${f.video_id}: ${f.reason}`).join("; ")})`);
+      }
+      let text = `${parts.join(", ")}.`;
+      try {
+        await refreshAfterSceneChange(projectId, videoIds);
+      } catch (refreshErr) {
+        text += " Usage list could not be refreshed.";
+      }
+      setSceneMessage({ kind: res.failed.length ? "warn" : "ok", text });
+    } catch (err) {
+      setSceneMessage({ kind: "warn", text: `Add failed: ${err.message || "unknown error"}` });
+    } finally {
+      sceneBusyRef.current = false;
+      setSceneSaving(false);
+    }
+  };
+
+  // Removes one association from the destination scene only. The underlying video is never touched.
+  const removeFromScene = async (clipId, videoId) => {
+    const projectId = destProjectRef.current;
+    if (!projectId || !destSceneId || sceneBusyRef.current) return;
+    sceneBusyRef.current = true;
+    setSceneSaving(true);
+    setSceneMessage(null);
+    try {
+      await apiJson(`/api/scene-clips/${clipId}`, { method: "DELETE" });
+      let text = "Removed from scene.";
+      try {
+        await refreshAfterSceneChange(projectId, [videoId]);
+      } catch (refreshErr) {
+        text += " Usage list could not be refreshed.";
+      }
+      setSceneMessage({ kind: "ok", text });
+    } catch (err) {
+      setSceneMessage({ kind: "warn", text: `Remove failed: ${err.message || "unknown error"}` });
+    } finally {
+      sceneBusyRef.current = false;
+      setSceneSaving(false);
+    }
+  };
+
+  // Inline creation. Neither path changes assignments or footage; the caller selects the result.
+  const createProject = async (name) => {
+    const created = await apiJson("/api/projects", { method: "POST", body: { title: name } });
+    setProjects((prev) => (prev.some((p) => p.id === created.id) ? prev : [...prev, created]));
+    loadProjects();
+    return created.id;
+  };
+
+  const createScene = async (name) => {
+    const projectId = destProjectRef.current;
+    if (!projectId) throw new Error("Select a project first.");
+    const created = await apiJson(`/api/projects/${projectId}/scenes`, { method: "POST", body: { title: name } });
+    const scenes = await loadDestScenes(projectId);
+    if (destProjectRef.current !== projectId) return;
+    if (!scenes) {
+      setDestScenes((prev) => (prev.some((s) => s.id === created.id) ? prev : [...prev, { id: created.id, title: name, clips: [] }]));
+    }
+    setDestSceneId(String(created.id));
+  };
 
   const runSearch = useCallback(async (nextPage = 1) => {
     setLoading(true);
@@ -1443,6 +1739,8 @@ function App() {
           ? `Unassigned ${ids.length} video${ids.length === 1 ? "" : "s"}.`
           : `Assigned ${ids.length} video${ids.length === 1 ? "" : "s"} to ${title || "project"}.`,
       });
+      // Assigning a project makes it the Add to Scene destination. Unassigned does not guess a destination.
+      if (projectId != null) chooseDestProject(String(projectId));
       // With a project filter active, videos may have entered or left the result set.
       if (projectFilter !== "all") runSearch(page);
     } catch (err) {
@@ -1564,7 +1862,18 @@ function App() {
             saving: assignSaving,
             message: assignMessage,
             onAssign: assignProject,
-            onClipAdded: refreshUsage,
+            destProjectId,
+            destSceneId,
+            destScenes,
+            destLoading,
+            destError,
+            onChooseDestProject: chooseDestProject,
+            onChooseDestScene: setDestSceneId,
+            sceneSaving,
+            sceneMessage,
+            onAddToScene: addVideosToScene,
+            onCreateProject: createProject,
+            onCreateScene: createScene,
           })
         ),
 
@@ -1602,6 +1911,12 @@ function App() {
             onSelect: selectCard,
             onActivate: setActiveVideoId,
             onDeactivate: () => setActiveVideoId(null),
+            memberships: destMembership[item.video_id] || NO_MEMBERSHIPS,
+            destSceneId,
+            destSceneTitle: destScene ? destScene.title : "",
+            actionsBusy: sceneSaving,
+            onQuickAdd: () => addVideosToScene([item.video_id]),
+            onQuickRemove: (clipId) => removeFromScene(clipId, item.video_id),
           }))
         )
       )
