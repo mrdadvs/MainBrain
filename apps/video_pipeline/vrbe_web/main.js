@@ -926,8 +926,79 @@ const CAMERA_OPTIONS = [
 
 const EMPTY_SELECTION = { loading: false, detail: null, usages: [], error: "" };
 
-function ManualCharacterization({ videoId, selection, projects, saving, assignError, onAssign }) {
+function ManualCharacterization({ videoId, selection, projects, saving, assignError, onAssign, onClipAdded }) {
   const { detail, usages } = selection;
+  // The component stays mounted across video selections, so destination choices persist.
+  const [destProjectId, setDestProjectId] = useState("");
+  const [destScenes, setDestScenes] = useState([]);
+  const [destSceneId, setDestSceneId] = useState("");
+  const [destLoading, setDestLoading] = useState(false);
+  const [destError, setDestError] = useState("");
+  const [addSaving, setAddSaving] = useState(false);
+  const [addMessage, setAddMessage] = useState(null);
+
+  useEffect(() => {
+    setDestScenes([]);
+    setDestError("");
+    if (!destProjectId) return undefined;
+    let cancelled = false;
+    setDestLoading(true);
+    apiJson(`/api/projects/${destProjectId}`)
+      .then((project) => { if (!cancelled) setDestScenes(project.scenes || []); })
+      .catch((err) => { if (!cancelled) setDestError(err.message || "Could not load scenes"); })
+      .finally(() => { if (!cancelled) setDestLoading(false); });
+    return () => {
+      cancelled = true;
+      setDestLoading(false);
+    };
+  }, [destProjectId]);
+
+  const chooseDestProject = (value) => {
+    setDestProjectId(value);
+    setDestSceneId("");
+  };
+
+  // Appends the whole video (0 → duration) as a B-roll clip. Assigned project is not changed.
+  const addToScene = async () => {
+    if (!detail) return;
+    const targetVideoId = detail.video_id;
+    const showMessage = (kind, text) => setAddMessage({ videoId: targetVideoId, kind, text });
+
+    if (!destProjectId || !destSceneId) {
+      showMessage("warn", "Must select project/scene first.");
+      return;
+    }
+    const duration = detail.duration_s;
+    if (!Number.isFinite(duration) || duration <= 0) {
+      showMessage("warn", "This video has no valid duration, so the full clip cannot be added.");
+      return;
+    }
+
+    const sceneTitle = (destScenes.find((s) => String(s.id) === destSceneId) || {}).title || "scene";
+    setAddSaving(true);
+    setAddMessage(null);
+    try {
+      await apiJson(`/api/scenes/${destSceneId}/clips`, {
+        method: "POST",
+        body: { video_id: targetVideoId, start_s: 0, end_s: duration, clip_type: "B-roll", note: "" },
+      });
+      showMessage("ok", `Added to ${sceneTitle}.`);
+      try {
+        await onClipAdded(targetVideoId);
+      } catch (refreshErr) {
+        showMessage("warn", `Added to ${sceneTitle}, but the usage list could not be refreshed.`);
+      }
+    } catch (err) {
+      showMessage("warn", err.message || "Could not add clip");
+    } finally {
+      setAddSaving(false);
+    }
+  };
+
+  const sceneSelectPlaceholder = !destProjectId
+    ? "Select project first"
+    : destLoading ? "Loading…" : destScenes.length ? "Select scene…" : "No scenes in project";
+  const visibleMessage = addMessage && detail && addMessage.videoId === detail.video_id ? addMessage : null;
 
   let body;
   if (videoId == null) {
@@ -960,6 +1031,36 @@ function ManualCharacterization({ videoId, selection, projects, saving, assignEr
                 `${u.project_title} › ${u.scene_title} • ${fmtTimecode(u.start_s)} → ${fmtTimecode(u.end_s)}`
               ))
             )
+      ),
+      React.createElement("div", { className: "mc-add" },
+        React.createElement("div", { className: "field" },
+          React.createElement("label", { htmlFor: "vrbe-mc-dest-project" }, "Add to project"),
+          React.createElement("select", {
+            id: "vrbe-mc-dest-project",
+            value: destProjectId,
+            onChange: (e) => chooseDestProject(e.target.value),
+          },
+            React.createElement("option", { value: "" }, "Select project…"),
+            projects.map((p) => React.createElement("option", { key: p.id, value: String(p.id) }, p.title))
+          )
+        ),
+        React.createElement("div", { className: "field" },
+          React.createElement("label", { htmlFor: "vrbe-mc-dest-scene" }, "Scene"),
+          React.createElement("select", {
+            id: "vrbe-mc-dest-scene",
+            value: destSceneId,
+            disabled: !destProjectId || destLoading,
+            onChange: (e) => setDestSceneId(e.target.value),
+          },
+            React.createElement("option", { value: "" }, sceneSelectPlaceholder),
+            destScenes.map((s, i) => React.createElement("option", { key: s.id, value: String(s.id) }, `${i + 1}. ${s.title || "Untitled scene"}`))
+          )
+        ),
+        React.createElement("div", { className: "mc-add-actions" },
+          React.createElement("button", { className: "primary", type: "button", onClick: addToScene, disabled: addSaving }, "Add"),
+          visibleMessage && React.createElement("span", { className: `mc-message ${visibleMessage.kind}` }, visibleMessage.text)
+        ),
+        destError && React.createElement("div", { className: "meta warn" }, destError)
       )
     );
   }
@@ -1029,6 +1130,12 @@ function App() {
     return () => { cancelled = true; };
   }, [selectedVideoId]);
 
+  // Re-reads usage after a clip is added; errors propagate so the panel can report them.
+  const refreshUsage = useCallback(async (videoId) => {
+    const usage = await apiJson(`/api/videos/${videoId}/usage`);
+    setSelection((prev) => (prev.detail && prev.detail.video_id === videoId ? { ...prev, usages: usage.usages } : prev));
+  }, []);
+
   const runSearch = useCallback(async (nextPage = 1) => {
     setLoading(true);
     setError("");
@@ -1041,15 +1148,26 @@ function App() {
     if (camera !== "all") params.set("camera", camera);
     if (projectFilter === "unassigned") params.set("unassigned", "true");
     else if (projectFilter !== "all") params.set("project_id", projectFilter);
-    params.set("page", String(nextPage));
     params.set("page_size", String(PAGE_SIZE));
 
-    try {
+    const fetchPage = async (pageNumber) => {
+      params.set("page", String(pageNumber));
       const resp = await fetch(`/api/vrbe/search?${params.toString()}`);
       if (!resp.ok) throw new Error(`Search failed: ${resp.status}`);
-      const json = await resp.json();
+      return resp.json();
+    };
+
+    try {
+      let targetPage = nextPage;
+      let json = await fetchPage(targetPage);
+      // If the page no longer exists (e.g. a reassignment removed its last result), use the last available page.
+      const lastPage = Math.max(1, json.total_pages || 0);
+      if (targetPage > lastPage) {
+        targetPage = lastPage;
+        json = await fetchPage(targetPage);
+      }
       setData(json);
-      setPage(nextPage);
+      setPage(targetPage);
     } catch (err) {
       setError(err.message || "Search failed");
     } finally {
@@ -1119,77 +1237,84 @@ function App() {
 
     React.createElement("div", { className: "vrbe-tab", hidden: activeTab !== "vrbe" },
       React.createElement("section", { className: "search-panel" },
-        React.createElement("div", { className: "filters" },
-          React.createElement("div", { className: "field" },
-            React.createElement("label", null, "Spoken audio / transcript"),
-            React.createElement("input", {
-              type: "text",
-              placeholder: "Search spoken words…",
-              value: query,
-              onChange: (e) => setQuery(e.target.value),
-              onKeyDown: (e) => { if (e.key === "Enter") runSearch(1); },
-            })
-          ),
-          React.createElement("div", { className: "field" },
-            React.createElement("label", { htmlFor: "vrbe-recorded" }, "Recorded"),
-            React.createElement("select", {
-              id: "vrbe-recorded",
-              value: recordedPreset,
-              onChange: (e) => setRecordedPreset(e.target.value),
-            }, DATE_PRESET_OPTIONS.map((o) => React.createElement("option", { key: o.value, value: o.value }, o.label)))
-          ),
-          React.createElement("div", { className: "field" },
-            React.createElement("label", { htmlFor: "vrbe-camera" }, "Camera"),
-            React.createElement("select", {
-              id: "vrbe-camera",
-              value: camera,
-              onChange: (e) => setCamera(e.target.value),
-            }, CAMERA_OPTIONS.map((o) => React.createElement("option", { key: o.value, value: o.value }, o.label)))
-          ),
-          React.createElement("div", { className: "field" },
-            React.createElement("label", { htmlFor: "vrbe-project" }, "Project"),
-            React.createElement("select", {
-              id: "vrbe-project",
-              value: projectFilter,
-              title: projectsError || undefined,
-              onChange: (e) => setProjectFilter(e.target.value),
-            },
-              React.createElement("option", { value: "all" }, "All"),
-              React.createElement("option", { value: "unassigned" }, "Unassigned"),
-              ...projectOptions
+        React.createElement("div", { className: "search-columns" },
+          React.createElement("div", { className: "search-filters" },
+            React.createElement("div", { className: "field" },
+              React.createElement("label", null, "Spoken audio / transcript"),
+              React.createElement("input", {
+                type: "text",
+                placeholder: "Search spoken words…",
+                value: query,
+                onChange: (e) => setQuery(e.target.value),
+                onKeyDown: (e) => { if (e.key === "Enter") runSearch(1); },
+              })
+            ),
+            React.createElement("div", { className: "filter-grid" },
+              React.createElement("div", { className: "field" },
+                React.createElement("label", { htmlFor: "vrbe-recorded" }, "Recorded"),
+                React.createElement("select", {
+                  id: "vrbe-recorded",
+                  value: recordedPreset,
+                  onChange: (e) => setRecordedPreset(e.target.value),
+                }, DATE_PRESET_OPTIONS.map((o) => React.createElement("option", { key: o.value, value: o.value }, o.label)))
+              ),
+              React.createElement("div", { className: "field" },
+                React.createElement("label", { htmlFor: "vrbe-uploaded" }, "Uploaded"),
+                React.createElement("select", {
+                  id: "vrbe-uploaded",
+                  value: uploadedPreset,
+                  onChange: (e) => setUploadedPreset(e.target.value),
+                }, DATE_PRESET_OPTIONS.map((o) => React.createElement("option", { key: o.value, value: o.value }, o.label)))
+              ),
+              React.createElement("div", { className: "field" },
+                React.createElement("label", { htmlFor: "vrbe-camera" }, "Camera"),
+                React.createElement("select", {
+                  id: "vrbe-camera",
+                  value: camera,
+                  onChange: (e) => setCamera(e.target.value),
+                }, CAMERA_OPTIONS.map((o) => React.createElement("option", { key: o.value, value: o.value }, o.label)))
+              ),
+              React.createElement("div", { className: "field" },
+                React.createElement("label", { htmlFor: "vrbe-project" }, "Project"),
+                React.createElement("select", {
+                  id: "vrbe-project",
+                  value: projectFilter,
+                  title: projectsError || undefined,
+                  onChange: (e) => setProjectFilter(e.target.value),
+                },
+                  React.createElement("option", { value: "all" }, "All"),
+                  React.createElement("option", { value: "unassigned" }, "Unassigned"),
+                  ...projectOptions
+                )
+              )
+            ),
+            React.createElement("div", { className: "filter-actions" },
+              React.createElement("button", { className: "primary", type: "button", onClick: () => runSearch(1), disabled: loading }, "Search"),
+              React.createElement("button", {
+                className: "secondary",
+                type: "button",
+                disabled: loading,
+                onClick: () => {
+                  setQuery("");
+                  setRecordedPreset("forever");
+                  setCamera("all");
+                  setProjectFilter("all");
+                  setUploadedPreset("forever");
+                },
+              }, "Reset")
             )
           ),
-          React.createElement("div", { className: "field" },
-            React.createElement("label", { htmlFor: "vrbe-uploaded" }, "Uploaded"),
-            React.createElement("select", {
-              id: "vrbe-uploaded",
-              value: uploadedPreset,
-              onChange: (e) => setUploadedPreset(e.target.value),
-            }, DATE_PRESET_OPTIONS.map((o) => React.createElement("option", { key: o.value, value: o.value }, o.label)))
-          ),
-          React.createElement("button", { className: "primary", type: "button", onClick: () => runSearch(1), disabled: loading }, "Search"),
-          React.createElement("button", {
-            className: "secondary",
-            type: "button",
-            disabled: loading,
-            onClick: () => {
-              setQuery("");
-              setRecordedPreset("forever");
-              setCamera("all");
-              setProjectFilter("all");
-              setUploadedPreset("forever");
-            },
-          }, "Reset")
-        ),
 
-        React.createElement(ManualCharacterization, {
-          videoId: selectedVideoId,
-          selection,
-          projects,
-          saving: assignSaving,
-          assignError,
-          onAssign: assignProject,
-        }),
+          React.createElement(ManualCharacterization, {
+            videoId: selectedVideoId,
+            selection,
+            projects,
+            saving: assignSaving,
+            assignError,
+            onAssign: assignProject,
+            onClipAdded: refreshUsage,
+          })
+        ),
 
         React.createElement("div", { className: "panel-footer" },
           React.createElement("div", { className: "status-row" }, resultLabel),

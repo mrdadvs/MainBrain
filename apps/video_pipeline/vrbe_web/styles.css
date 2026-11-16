@@ -99,15 +99,47 @@ body {
   padding-right: 4px;
 }
 
-.filters {
+/* Top panel: search/filters (about 25%) beside Manual Characterization (about 75%). */
+.search-columns {
   display: grid;
-  grid-template-columns: minmax(180px, 2fr) repeat(4, minmax(110px, 1fr)) auto auto;
-  gap: 6px;
-  align-items: end;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+  gap: 10px;
+  align-items: start;
 }
 
-.filters .field label {
+.search-filters {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.search-filters .field label {
   white-space: nowrap;
+}
+
+.search-filters .field input,
+.search-filters .field select {
+  padding: 5px 7px;
+  font-size: 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+.filter-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.filter-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.filter-actions button.primary,
+.filter-actions button.secondary {
+  padding: 4px 10px;
+  font-size: 12px;
 }
 
 .panel-footer {
@@ -125,7 +157,8 @@ body {
 
 /* Manual Characterization: compact section between the filters and the footer. */
 .mc-panel {
-  margin-top: 8px;
+  margin-top: 0;
+  min-width: 0;
   padding: 6px 9px 8px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -160,13 +193,42 @@ body {
 
 .mc-body {
   display: grid;
-  grid-template-columns: minmax(200px, 280px) minmax(0, 1fr);
+  grid-template-columns: minmax(160px, 1fr) minmax(0, 1.2fr) minmax(200px, 1fr);
   gap: 12px;
   align-items: start;
 }
 
 .mc-body .field select {
   width: 100%;
+}
+
+.mc-add {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mc-add-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mc-add-actions button.primary {
+  padding: 4px 12px;
+  font-size: 12px;
+}
+
+.mc-message {
+  font-size: 12px;
+}
+
+.mc-message.ok {
+  color: #8fd19e;
+}
+
+.mc-message.warn {
+  color: #f0c36d;
 }
 
 .mc-usage {
@@ -615,10 +677,8 @@ button.clip-remove {
 }
 
 @media (max-width: 900px) {
-  .filters {
-    grid-template-columns: repeat(4, minmax(120px, 1fr));
-  }
-  .filters > .field:first-child {
-    grid-column: 1 / -1;
+  .search-columns,
+  .mc-body {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

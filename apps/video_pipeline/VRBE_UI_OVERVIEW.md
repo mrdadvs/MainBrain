@@ -14,8 +14,8 @@ Implemented scope:
 - Project Design clip list per scene: thumbnail, filename, timecodes, duration, A/B-roll, note; click to preview from `start_s` (stops at `end_s`); remove a scene clip (association only)
 
 Out of scope for this phase:
-- Adding clips from VRBE, clip editing, or clip reordering in Project Design
-- Manual characterization workflows
+- Clip editing, clip trimming, multi-select, or per-card +/- buttons in VRBE
+- Clip reordering across scenes
 - Drag/drop sequencing and scene reordering
 - Proxy generation logic
 
@@ -56,7 +56,13 @@ Camera rule (computed in SQL at query time, no media reads, no NAS checks, no st
 - `other`: everything else.
 Limitations: this is filename and folder based, so it is a heuristic. Drone is unverified. Non-matching files under `/processed/` that use GoPro names are classified as GoPro.
 
-The VRBE tab shows a stationary top panel (transcript search, Recorded, Camera, Project, Uploaded, Search, Reset, status, pagination). Only the results area scrolls. Clicking a video card selects it and highlights it. The Manual Characterization section below the filters shows the selected video's filename, its assigned project selector (persisted immediately through `PUT /api/videos/{video_id}/project`), and the scenes that use it. Assignment is separate from usage: a video can be assigned to one project and used in other projects' scenes.
+The VRBE tab shows a stationary top panel split into two columns (about 25% filters, 75% Manual Characterization). Only the results area scrolls.
+- Left column: transcript search, Recorded, Uploaded, Camera, Project, and Reset.
+- Right column: the selected video's filename, its assigned project selector (persisted immediately through `PUT /api/videos/{video_id}/project`), the usage list (height-constrained), and the destination project and scene selectors with an Add button.
+
+Clicking a video card selects it and highlights it. Assignment is separate from usage: a video can be assigned to one project and used in other projects' scenes. Changing the assigned project does not change any scene usage. If the change makes the video stop matching the active Project filter, the results refresh. If that empties the current page, the search falls back to the last available page.
+
+Add to scene: the destination project selector and scene selector are kept when another video is selected. Changing the destination project clears the scene selection. Add without both selected shows "Must select project/scene first." Add calls `POST /api/scenes/{id}/clips` with the full video (`start_s: 0`, `end_s` = `duration_s`, `clip_type: "B-roll"`, empty note). The server appends the clip at the end of the scene. Adding a video does not change its assigned project, and the same video may be added to any number of scenes. A video with a missing or invalid `duration_s` is not added, and the UI shows a warning. After a successful add, the usage list refreshes and a success message appears.
 
 Each result includes `project_id` and `assigned_project_title` (null when unassigned).
 
@@ -133,7 +139,7 @@ UI shows this as **Proxy pending** and disables play for that card.
 - Styling: `vrbe_web/styles.css` (dark, compact desktop layout)
 - Page size default: `24`
 - Tabs shown:
-  - VRBE (search, with a fixed-height filter panel and a scrolling results area)
+  - VRBE (two-column stationary top panel: filters on the left, Manual Characterization on the right; a scrolling results area below)
   - Project Design (project selector, scenes editor, per-scene clip list with preview and remove)
 - The Project filter list is reloaded from `GET /api/projects` each time the VRBE tab is shown.
 
