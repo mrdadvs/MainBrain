@@ -316,11 +316,12 @@ def get_video_proxy(video_id: int):
     )
 
 
-RecordedPreset = Literal["last_week", "last_month", "six_months", "last_year", "forever"]
+DatePreset = Literal["last_week", "last_month", "six_months", "last_year", "forever"]
 CameraFilter = Literal["all", "drone", "gopro", "sony", "other"]
 
-# Window per preset, applied to the recording date (videos.created_time).
-RECORDED_PRESET_WINDOWS = {
+# Window per preset. Used for both recording date (videos.created_time) and
+# upload/import date (videos.ingested_at).
+DATE_PRESET_WINDOWS = {
     "last_week": "7 days",
     "last_month": "1 month",
     "six_months": "6 months",
@@ -349,7 +350,8 @@ def search_vrbe(
     page_size: int = Query(default=24, ge=1, le=96),
     project_id: Optional[int] = Query(default=None),
     unassigned: bool = Query(default=False),
-    recorded_preset: RecordedPreset = Query(default="forever"),
+    recorded_preset: DatePreset = Query(default="forever"),
+    uploaded_preset: DatePreset = Query(default="forever"),
     camera: CameraFilter = Query(default="all"),
 ):
     if unassigned and project_id is not None:
@@ -376,10 +378,14 @@ def search_vrbe(
     if recorded_to is not None:
         where_clauses.append("v.created_time::date <= :recorded_to")
         params["recorded_to"] = recorded_to
-    if recorded_preset in RECORDED_PRESET_WINDOWS:
+    if recorded_preset in DATE_PRESET_WINDOWS:
         # Videos without a recording date are excluded by any preset other than Forever.
         where_clauses.append("v.created_time >= now() - CAST(:recorded_window AS interval)")
-        params["recorded_window"] = RECORDED_PRESET_WINDOWS[recorded_preset]
+        params["recorded_window"] = DATE_PRESET_WINDOWS[recorded_preset]
+    if uploaded_preset in DATE_PRESET_WINDOWS:
+        # Videos without an import date are excluded by any preset other than Forever.
+        where_clauses.append("v.ingested_at >= now() - CAST(:uploaded_window AS interval)")
+        params["uploaded_window"] = DATE_PRESET_WINDOWS[uploaded_preset]
     if uploaded_from is not None:
         where_clauses.append("v.ingested_at::date >= :uploaded_from")
         params["uploaded_from"] = uploaded_from
@@ -588,7 +594,42 @@ def assign_video_project(video_id: int, body: VideoProjectAssign):
     return video
 
 
-# --- Projects ---
+@app.get("/api/videos/{video_id}/usage")
+def get_video_usage(video_id: int):
+    """Where a video is used in project scenes. Distinct from its assigned project."""
+    with get_db() as db:
+        video = _load_video_detail(video_id, db)
+        if video is None:
+            raise HTTPException(status_code=404, detail="Video not found")
+        rows = db.execute(text("""
+            SELECT p.id AS project_id, p.title AS project_title,
+                   ps.id AS scene_id, ps.title AS scene_title,
+                   sc.id AS scene_clip_id, sc.start_s, sc.end_s
+            FROM scene_clips sc
+            JOIN project_scenes ps ON ps.id = sc.scene_id
+            JOIN projects p ON p.id = ps.project_id
+            WHERE sc.video_id = :video_id
+            ORDER BY p.title, p.id, ps.sort_order, ps.id, sc.sort_order, sc.id
+        """), {"video_id": video_id}).mappings().all()
+
+    return {
+        "video_id": video_id,
+        "assigned_project_id": video["project_id"],
+        "assigned_project_title": video["assigned_project_title"],
+        "usages": [
+            {
+                "project_id": row["project_id"],
+                "project_title": row["project_title"],
+                "scene_id": row["scene_id"],
+                "scene_title": row["scene_title"],
+                "scene_clip_id": row["scene_clip_id"],
+                "start_s": float(row["start_s"]),
+                "end_s": float(row["end_s"]),
+            }
+            for row in rows
+        ],
+    }
+
 
 @app.get("/api/projects")
 def list_projects():

@@ -101,7 +101,7 @@ body {
 
 .filters {
   display: grid;
-  grid-template-columns: minmax(180px, 2fr) repeat(5, minmax(110px, 1fr)) auto auto;
+  grid-template-columns: minmax(180px, 2fr) repeat(4, minmax(110px, 1fr)) auto auto;
   gap: 6px;
   align-items: end;
 }
@@ -114,6 +114,7 @@ body {
   margin-top: 6px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
 }
 
@@ -122,10 +123,77 @@ body {
   white-space: nowrap;
 }
 
-.mc-reserved {
-  flex: 1 1 auto;
+/* Manual Characterization: compact section between the filters and the footer. */
+.mc-panel {
+  margin-top: 8px;
+  padding: 6px 9px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  display: grid;
+  gap: 6px;
+}
+
+.mc-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
   min-width: 0;
-  min-height: 28px;
+}
+
+.mc-title {
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.mc-filename {
+  font-size: 12px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mc-body {
+  display: grid;
+  grid-template-columns: minmax(200px, 280px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.mc-body .field select {
+  width: 100%;
+}
+
+.mc-usage {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mc-usage label {
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.mc-usage-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  max-height: 56px;
+  overflow-y: auto;
+}
+
+.mc-empty {
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .panel-footer .pagination {
@@ -198,6 +266,11 @@ button:disabled {
   border-radius: 10px;
   overflow: hidden;
   background: #141923;
+}
+
+.card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
 }
 
 .thumb-btn {

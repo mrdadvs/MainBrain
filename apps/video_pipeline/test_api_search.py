@@ -60,6 +60,7 @@ def test_search_vrbe_uses_db_metadata_without_filesystem_checks(monkeypatch):
         project_id=None,
         unassigned=False,
         recorded_preset="forever",
+        uploaded_preset="forever",
         camera="all",
     )
 

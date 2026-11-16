@@ -42,7 +42,7 @@ Frontend sends filters to `GET /api/vrbe/search`:
 - `query` (spoken/transcript terms)
 - `recorded_preset`: `last_week` | `last_month` | `six_months` | `last_year`. Omitted means Forever. Matches `videos.created_time` (recording date), not `ingested_at`. Videos with null `created_time` are excluded by any preset other than Forever.
 - `camera`: `drone` | `gopro` | `sony` | `other`. Omitted means All. See the camera rule below.
-- `uploaded_from`, `uploaded_to` (import date, `ingested_at`)
+- `uploaded_preset`: same values as `recorded_preset`. Omitted means Forever. Matches `videos.ingested_at` (import date). `uploaded_from` and `uploaded_to` are still accepted for compatibility but the UI no longer sends them.
 - `project_id` (only videos assigned to this project)
 - `unassigned=true` (only videos with `project_id` null). Combining it with `project_id` returns 400.
 - `page`, `page_size`
@@ -56,13 +56,14 @@ Camera rule (computed in SQL at query time, no media reads, no NAS checks, no st
 - `other`: everything else.
 Limitations: this is filename and folder based, so it is a heuristic. Drone is unverified. Non-matching files under `/processed/` that use GoPro names are classified as GoPro.
 
-The VRBE tab shows a stationary top panel (transcript search, Recorded, Camera, Project, Uploaded from/to, Search, Reset, status, pagination). Only the results area scrolls. A reserved slot in the panel is kept for future Manual Characterization controls.
+The VRBE tab shows a stationary top panel (transcript search, Recorded, Camera, Project, Uploaded, Search, Reset, status, pagination). Only the results area scrolls. Clicking a video card selects it and highlights it. The Manual Characterization section below the filters shows the selected video's filename, its assigned project selector (persisted immediately through `PUT /api/videos/{video_id}/project`), and the scenes that use it. Assignment is separate from usage: a video can be assigned to one project and used in other projects' scenes.
 
 Each result includes `project_id` and `assigned_project_title` (null when unassigned).
 
 Project assignment (PostgreSQL `videos.project_id` is authoritative; `videos.project_title` is legacy):
 - `GET /api/videos/{video_id}` returns one video's detail, including project fields.
 - `PUT /api/videos/{video_id}/project` with body `{"project_id": <int or null>}` assigns or unassigns the video.
+- `GET /api/videos/{video_id}/usage` returns the assigned project plus `usages`: each scene clip that uses the video, with `project_id`, `project_title`, `scene_id`, `scene_title`, `scene_clip_id`, `start_s`, and `end_s`. Returns 404 for a missing video.
 
 ## Project Design
 

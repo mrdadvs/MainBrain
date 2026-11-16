@@ -60,7 +60,7 @@ def _search(**overrides):
     kwargs = dict(
         query=None, recorded_from=None, recorded_to=None,
         uploaded_from=None, uploaded_to=None, page=1, page_size=96, project_id=None,
-        unassigned=False, recorded_preset="forever", camera="all",
+        unassigned=False, recorded_preset="forever", uploaded_preset="forever", camera="all",
     )
     kwargs.update(overrides)
     return api.search_vrbe(**kwargs)
@@ -156,6 +156,66 @@ def test_search_recorded_presets_use_recording_date_not_import_date(conn):
     for preset, names in expected.items():
         found = _all_search_ids(recorded_preset=preset) & set(ids.values())
         assert found == {ids[n] for n in names}, preset
+
+
+def test_search_uploaded_preset_uses_import_date_not_recording_date(conn):
+    # Each video is recent on one axis and old on the other, so only the
+    # preset's date column can decide whether it matches.
+    recent_import_old_recording = _make_video(conn)
+    _configure_video(conn, recent_import_old_recording, days_ago=500)
+    old_import_recent_recording = _make_video(conn)
+    _configure_video(conn, old_import_recent_recording, days_ago=3)
+    conn.execute(text("UPDATE videos SET ingested_at = now() - interval '500 days' WHERE id = :id"),
+                 {"id": old_import_recent_recording})
+
+    week_ids = _all_search_ids(uploaded_preset="last_week") & {
+        recent_import_old_recording, old_import_recent_recording}
+    assert week_ids == {recent_import_old_recording}
+
+    # Recorded and Uploaded presets combine with AND.
+    combined = _all_search_ids(recorded_preset="last_week", uploaded_preset="last_week") & {
+        recent_import_old_recording, old_import_recent_recording}
+    assert combined == set()
+
+    forever_ids = _all_search_ids(uploaded_preset="forever") & {
+        recent_import_old_recording, old_import_recent_recording}
+    assert forever_ids == {recent_import_old_recording, old_import_recent_recording}
+
+
+def test_video_usage_lists_scene_clips_and_is_empty_when_unused(conn):
+    project_id = _make_project(conn, "Usage Test Project")
+    scene_id = conn.execute(text("""
+        INSERT INTO project_scenes (project_id, sort_order, title, script_text, notes, created_at, updated_at)
+        VALUES (:pid, 1, 'Usage Scene', '', '', now(), now())
+        RETURNING id
+    """), {"pid": project_id}).scalar_one()
+    used_video = _make_video(conn)
+    unused_video = _make_video(conn)
+    api.assign_video_project(used_video, api.VideoProjectAssign(project_id=project_id))
+    conn.execute(text("""
+        INSERT INTO scene_clips (scene_id, video_id, start_s, end_s, clip_type, sort_order, created_at)
+        VALUES (:sid, :vid, 2.5, 4.0, 'B-roll', 1, now())
+    """), {"sid": scene_id, "vid": used_video})
+
+    usage = api.get_video_usage(used_video)
+    assert usage["assigned_project_id"] == project_id
+    assert usage["assigned_project_title"] == "Usage Test Project"
+    assert len(usage["usages"]) == 1
+    row = usage["usages"][0]
+    assert row["project_id"] == project_id
+    assert row["project_title"] == "Usage Test Project"
+    assert row["scene_id"] == scene_id
+    assert row["scene_title"] == "Usage Scene"
+    assert isinstance(row["scene_clip_id"], int)
+    assert (row["start_s"], row["end_s"]) == (2.5, 4.0)
+
+    unused = api.get_video_usage(unused_video)
+    assert unused["assigned_project_id"] is None
+    assert unused["usages"] == []
+
+    with pytest.raises(HTTPException) as missing:
+        api.get_video_usage(999_999_999)
+    assert missing.value.status_code == 404
 
 
 def test_search_camera_filter_uses_filename_and_folder(conn):
