@@ -204,14 +204,128 @@ button:disabled {
   align-items: center;
 }
 
-.future-slot {
-  margin-top: 14px;
-  border: 1px dashed #3b4558;
+.field select,
+.field textarea {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 8px 9px;
+  font: inherit;
+  font-size: 13px;
+}
+
+.field textarea {
+  resize: vertical;
+}
+
+button.danger {
+  background: #4a2328;
+  border: 1px solid #7a3840;
+  border-radius: 8px;
+  padding: 6px 10px;
+  color: #ffd6d6;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.project-design {
+  border: 1px solid var(--border);
+  background: var(--panel);
   border-radius: 10px;
-  min-height: 240px;
-  padding: 14px;
+  padding: 10px;
+}
+
+.pd-toolbar {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.pd-project-field {
+  min-width: 320px;
+}
+
+.pd-inline-form {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.save-status {
+  font-size: 12px;
+  color: var(--muted);
+  padding-bottom: 9px;
+}
+
+.save-status.saving {
+  color: var(--accent);
+}
+
+.save-status.saved {
+  color: #7fd199;
+}
+
+.save-status.error {
+  color: #f08b8b;
+}
+
+.pd-subheader {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.pd-project-title {
+  margin: 0;
+  font-size: 18px;
+}
+
+.pd-message {
+  margin-top: 12px;
   color: var(--muted);
   font-size: 13px;
+}
+
+.pd-message.error {
+  color: #f08b8b;
+}
+
+.scene-list {
+  margin-top: 12px;
+  display: grid;
+  gap: 10px;
+}
+
+.scene-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #141923;
+  padding: 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.scene-card-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.scene-number {
+  font-weight: 600;
+}
+
+.scene-clip-count {
+  flex: 1;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 @media (max-width: 1260px) {

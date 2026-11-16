@@ -10,12 +10,12 @@ Implemented scope:
 - VRBE tab with search filters and result grid
 - Inline clip playback (no modal/popout)
 - Pagination for large catalogs
-- Placeholder area reserved for future project editor
+- Project Design tab: select a project, add/edit/delete scenes (autosave to PostgreSQL), show per-scene clip counts
 
 Out of scope for this phase:
-- Project editing/scene editing flows
+- Clip assignment or clip editing in Project Design
 - Manual characterization workflows
-- Drag/drop sequencing
+- Drag/drop sequencing and scene reordering
 - Proxy generation logic
 
 ## Runtime entry points
@@ -49,6 +49,16 @@ Each result includes `project_id` and `assigned_project_title` (null when unassi
 Project assignment (PostgreSQL `videos.project_id` is authoritative; `videos.project_title` is legacy):
 - `GET /api/videos/{video_id}` returns one video's detail, including project fields.
 - `PUT /api/videos/{video_id}/project` with body `{"project_id": <int or null>}` assigns or unassigns the video.
+
+## Project Design
+
+Uses the existing project endpoints. PostgreSQL is the only store (no NAS JSON, no Save/Load buttons):
+- `GET /api/projects` populates the project selector.
+- `POST /api/projects` (New Project) creates a project, which is then selected.
+- `GET /api/projects/{id}` loads scenes in `sort_order`, with each scene's clips (the UI shows `clips.length`).
+- `POST /api/projects/{id}/scenes` adds a scene.
+- `PATCH /api/scenes/{id}` autosaves title, script, and notes (700 ms debounce, plus flush on blur).
+- `DELETE /api/scenes/{id}` deletes a scene after confirmation. Its scene clips are removed. Videos are not.
 
 Backend result filtering currently includes only ready items:
 - `has_transcript = true`
@@ -95,8 +105,8 @@ UI shows this as **Proxy pending** and disables play for that card.
 - Styling: `vrbe_web/styles.css` (dark, compact desktop layout)
 - Page size default: `24`
 - Tabs shown:
-  - VRBE (active)
-  - Manual Video Characterization (placeholder/disabled)
+  - VRBE (search)
+  - Project Design (project selector, scenes editor)
 
 ## Safe extension points for next phase
 

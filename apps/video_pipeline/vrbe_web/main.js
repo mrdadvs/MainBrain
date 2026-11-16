@@ -74,7 +74,445 @@ function VideoCard({ item, isActive, onActivate, onDeactivate }) {
   );
 }
 
+const PROJECT_STORAGE_KEY = "vrbe.projectDesign.selectedProjectId";
+const SCENE_SAVE_DEBOUNCE_MS = 700;
+const SCENE_TEXT_FIELDS = ["title", "script_text", "notes"];
+
+async function apiJson(url, options = {}) {
+  const init = { ...options };
+  if (options.body !== undefined) {
+    init.headers = { "Content-Type": "application/json" };
+    init.body = JSON.stringify(options.body);
+  }
+  const resp = await fetch(url, init);
+  if (resp.status === 204) return null;
+  const payload = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    const detail = payload && payload.detail;
+    throw new Error(typeof detail === "string" ? detail : `Request failed (${resp.status})`);
+  }
+  return payload;
+}
+
+function readStoredProjectId() {
+  try {
+    const value = Number(window.localStorage.getItem(PROJECT_STORAGE_KEY));
+    return Number.isInteger(value) && value > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeProjectId(id) {
+  try {
+    window.localStorage.setItem(PROJECT_STORAGE_KEY, String(id));
+  } catch {
+    // Storage may be unavailable (private mode); selection still works in-session.
+  }
+}
+
+function saveStatusView(state) {
+  if (state.pending > 0) return { text: "Saving…", cls: "save-status saving" };
+  if (state.error) return { text: `Save failed: ${state.error}`, cls: "save-status error" };
+  if (state.savedAt) return { text: "Saved", cls: "save-status saved" };
+  return { text: "", cls: "save-status" };
+}
+
+function SceneCard({ scene, index, onSaveBegin, onSaveEnd, onDelete }) {
+  const [draft, setDraft] = useState(() => ({
+    title: scene.title || "",
+    script_text: scene.script_text || "",
+    notes: scene.notes || "",
+  }));
+  const draftRef = useRef(draft);
+  const savedRef = useRef(draft);
+  const timerRef = useRef(null);
+  const chainRef = useRef(Promise.resolve());
+
+  // Saves run one at a time per scene and always send the latest draft.
+  const persist = () => {
+    chainRef.current = chainRef.current.then(async () => {
+      const current = draftRef.current;
+      const saved = savedRef.current;
+      if (SCENE_TEXT_FIELDS.every((field) => current[field] === saved[field])) return;
+      onSaveBegin();
+      let errorMessage = null;
+      try {
+        if (!current.title.trim()) throw new Error("Scene title cannot be empty");
+        await apiJson(`/api/scenes/${scene.id}`, { method: "PATCH", body: current });
+        savedRef.current = current;
+      } catch (err) {
+        errorMessage = err.message || "Save failed";
+      } finally {
+        onSaveEnd(errorMessage);
+      }
+    });
+  };
+
+  const scheduleSave = () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      persist();
+    }, SCENE_SAVE_DEBOUNCE_MS);
+  };
+
+  // Called on blur and on unmount. Also retries a failed save, since persist is a no-op when clean.
+  const flush = () => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    persist();
+  };
+
+  useEffect(() => () => flush(), []);
+
+  const updateField = (field, value) => {
+    const next = { ...draftRef.current, [field]: value };
+    draftRef.current = next;
+    setDraft(next);
+    scheduleSave();
+  };
+
+  const handleDelete = async () => {
+    flush();
+    await chainRef.current;
+    onDelete({
+      id: scene.id,
+      label: draftRef.current.title.trim() || `Scene ${index + 1}`,
+      clipCount: scene.clips ? scene.clips.length : 0,
+    });
+  };
+
+  const clipCount = scene.clips ? scene.clips.length : 0;
+
+  return React.createElement(
+    "article",
+    { className: "scene-card" },
+    React.createElement(
+      "header",
+      { className: "scene-card-header" },
+      React.createElement("span", { className: "scene-number" }, `Scene ${index + 1}`),
+      React.createElement("span", { className: "scene-clip-count" }, `${clipCount} clip${clipCount === 1 ? "" : "s"}`),
+      React.createElement("button", { className: "danger", type: "button", onClick: handleDelete }, "Delete")
+    ),
+    React.createElement(
+      "div",
+      { className: "field" },
+      React.createElement("label", null, "Title"),
+      React.createElement("input", {
+        type: "text",
+        value: draft.title,
+        onChange: (e) => updateField("title", e.target.value),
+        onBlur: flush,
+      })
+    ),
+    React.createElement(
+      "div",
+      { className: "field" },
+      React.createElement("label", null, "Script"),
+      React.createElement("textarea", {
+        rows: 5,
+        value: draft.script_text,
+        onChange: (e) => updateField("script_text", e.target.value),
+        onBlur: flush,
+      })
+    ),
+    React.createElement(
+      "div",
+      { className: "field" },
+      React.createElement("label", null, "Notes"),
+      React.createElement("textarea", {
+        rows: 3,
+        value: draft.notes,
+        onChange: (e) => updateField("notes", e.target.value),
+        onBlur: flush,
+      })
+    )
+  );
+}
+
+function ProjectDesign() {
+  const [projects, setProjects] = useState([]);
+  const [projectsLoading, setProjectsLoading] = useState(true);
+  const [projectsError, setProjectsError] = useState("");
+  const [selectedId, setSelectedId] = useState(null);
+  const [project, setProject] = useState(null);
+  const [projectLoading, setProjectLoading] = useState(false);
+  const [projectError, setProjectError] = useState("");
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [newProjectTitle, setNewProjectTitle] = useState("");
+  const [pendingDelete, setPendingDelete] = useState(null);
+  const [saveState, setSaveState] = useState({ pending: 0, error: "", savedAt: null });
+  const preferredIdRef = useRef(readStoredProjectId());
+  const requestIdRef = useRef(0);
+
+  const onSaveBegin = useCallback(() => {
+    setSaveState((s) => ({ ...s, pending: s.pending + 1 }));
+  }, []);
+
+  const onSaveEnd = useCallback((message) => {
+    setSaveState((s) => ({
+      pending: Math.max(0, s.pending - 1),
+      error: message || "",
+      savedAt: message ? s.savedAt : Date.now(),
+    }));
+  }, []);
+
+  const loadProjects = useCallback(async () => {
+    setProjectsLoading(true);
+    setProjectsError("");
+    try {
+      const list = await apiJson("/api/projects");
+      setProjects(list);
+      return list;
+    } catch (err) {
+      setProjectsError(err.message || "Could not load projects");
+      return null;
+    } finally {
+      setProjectsLoading(false);
+    }
+  }, []);
+
+  const loadProject = useCallback(async (id) => {
+    const requestId = ++requestIdRef.current;
+    setProjectLoading(true);
+    setProjectError("");
+    try {
+      const detail = await apiJson(`/api/projects/${id}`);
+      if (requestId === requestIdRef.current) setProject(detail);
+    } catch (err) {
+      if (requestId === requestIdRef.current) {
+        setProject(null);
+        setProjectError(err.message || "Could not load project");
+      }
+    } finally {
+      if (requestId === requestIdRef.current) setProjectLoading(false);
+    }
+  }, []);
+
+  const chooseProject = useCallback((id) => {
+    preferredIdRef.current = id;
+    setSelectedId(id);
+    setProject(null);
+    setActionError("");
+    setPendingDelete(null);
+    storeProjectId(id);
+    loadProject(id);
+  }, [loadProject]);
+
+  const initializeProjects = useCallback(() => {
+    loadProjects().then((list) => {
+      if (!list || list.length === 0) return;
+      const preferred = list.find((p) => p.id === preferredIdRef.current);
+      chooseProject((preferred || list[0]).id);
+    });
+  }, [loadProjects, chooseProject]);
+
+  useEffect(() => {
+    initializeProjects();
+  }, [initializeProjects]);
+
+  const openNewProject = () => {
+    setActionError("");
+    setNewProjectOpen(true);
+  };
+
+  const cancelNewProject = () => {
+    setNewProjectOpen(false);
+    setNewProjectTitle("");
+    setActionError("");
+  };
+
+  const submitNewProject = async () => {
+    const title = newProjectTitle.trim();
+    if (!title) {
+      setActionError("Project title is required");
+      return;
+    }
+    setActionBusy(true);
+    setActionError("");
+    try {
+      const created = await apiJson("/api/projects", { method: "POST", body: { title } });
+      setNewProjectOpen(false);
+      setNewProjectTitle("");
+      await loadProjects();
+      chooseProject(created.id);
+    } catch (err) {
+      setActionError(err.message || "Could not create project");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleAddScene = async () => {
+    if (!project) return;
+    const projectId = project.id;
+    setActionBusy(true);
+    setActionError("");
+    try {
+      await apiJson(`/api/projects/${projectId}/scenes`, {
+        method: "POST",
+        body: { title: `Scene ${project.scenes.length + 1}`, script_text: "", notes: "" },
+      });
+      await loadProject(projectId);
+    } catch (err) {
+      setActionError(err.message || "Could not add scene");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleDeleteScene = ({ id, label, clipCount }) => {
+    setActionError("");
+    setPendingDelete({ id, label, clipCount });
+  };
+
+  const confirmDeleteScene = async () => {
+    if (!project || !pendingDelete) return;
+    const projectId = project.id;
+    const { id } = pendingDelete;
+    setPendingDelete(null);
+    setActionBusy(true);
+    setActionError("");
+    try {
+      await apiJson(`/api/scenes/${id}`, { method: "DELETE" });
+      await loadProject(projectId);
+    } catch (err) {
+      setActionError(err.message || "Could not delete scene");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const pendingDeleteNote = pendingDelete
+    ? pendingDelete.clipCount > 0
+      ? ` Its ${pendingDelete.clipCount} clip assignment${pendingDelete.clipCount === 1 ? "" : "s"} will also be removed.`
+      : ""
+    : "";
+
+  const status = saveStatusView(saveState);
+  const scenes = project ? project.scenes : [];
+
+  let content;
+  if (projectsError && projects.length === 0) {
+    content = React.createElement(
+      "div",
+      { className: "pd-message error" },
+      `Could not load projects: ${projectsError} `,
+      React.createElement("button", { className: "secondary", type: "button", onClick: initializeProjects }, "Retry")
+    );
+  } else if (projectsLoading && projects.length === 0) {
+    content = React.createElement("div", { className: "pd-message" }, "Loading projects…");
+  } else if (projects.length === 0) {
+    content = React.createElement("div", { className: "pd-message" }, "No projects yet. Click New Project to create one.");
+  } else if (projectError) {
+    content = React.createElement("div", { className: "pd-message error" }, `Could not load project: ${projectError}`);
+  } else if (!project) {
+    content = React.createElement("div", { className: "pd-message" }, "Loading project…");
+  } else if (scenes.length === 0) {
+    content = React.createElement("div", { className: "pd-message" }, "This project has no scenes yet. Click Add Scene to start.");
+  } else {
+    content = React.createElement(
+      "div",
+      { className: "scene-list" },
+      scenes.map((scene, index) => React.createElement(SceneCard, {
+        key: scene.id,
+        scene,
+        index,
+        onSaveBegin,
+        onSaveEnd,
+        onDelete: handleDeleteScene,
+      }))
+    );
+  }
+
+  return React.createElement(
+    "section",
+    { className: "project-design" },
+    React.createElement(
+      "div",
+      { className: "pd-toolbar" },
+      React.createElement(
+        "div",
+        { className: "field pd-project-field" },
+        React.createElement("label", { htmlFor: "pd-project-select" }, "Project"),
+        React.createElement(
+          "select",
+          {
+            id: "pd-project-select",
+            value: selectedId ?? "",
+            disabled: actionBusy || projects.length === 0,
+            onChange: (e) => chooseProject(Number(e.target.value)),
+          },
+          projects.length === 0
+            ? React.createElement("option", { value: "" }, "No projects")
+            : projects.map((p) => React.createElement(
+                "option",
+                { key: p.id, value: p.id },
+                `${p.title} (${p.scene_count} scene${p.scene_count === 1 ? "" : "s"})`
+              ))
+        )
+      ),
+      React.createElement("button", { className: "primary", type: "button", onClick: openNewProject, disabled: actionBusy || newProjectOpen }, "New Project"),
+      React.createElement("span", { className: status.cls, role: "status" }, status.text)
+    ),
+    newProjectOpen
+      ? React.createElement(
+          "div",
+          { className: "pd-inline-form" },
+          React.createElement(
+            "div",
+            { className: "field pd-project-field" },
+            React.createElement("label", { htmlFor: "pd-new-project-title" }, "New project title"),
+            React.createElement("input", {
+              id: "pd-new-project-title",
+              type: "text",
+              value: newProjectTitle,
+              autoFocus: true,
+              disabled: actionBusy,
+              onChange: (e) => setNewProjectTitle(e.target.value),
+              onKeyDown: (e) => {
+                if (e.key === "Enter") submitNewProject();
+                if (e.key === "Escape") cancelNewProject();
+              },
+            })
+          ),
+          React.createElement("button", { className: "primary", type: "button", onClick: submitNewProject, disabled: actionBusy }, "Create"),
+          React.createElement("button", { className: "secondary", type: "button", onClick: cancelNewProject, disabled: actionBusy }, "Cancel")
+        )
+      : null,
+    actionError ? React.createElement("div", { className: "pd-message error" }, actionError) : null,
+    pendingDelete
+      ? React.createElement(
+          "div",
+          { className: "pd-inline-form" },
+          React.createElement("span", { className: "pd-message" }, `Delete scene "${pendingDelete.label}"?${pendingDeleteNote} The source videos are not deleted.`),
+          React.createElement("button", { className: "danger", type: "button", onClick: confirmDeleteScene, disabled: actionBusy }, "Delete scene"),
+          React.createElement("button", { className: "secondary", type: "button", onClick: () => setPendingDelete(null), disabled: actionBusy }, "Cancel")
+        )
+      : null,
+    project
+      ? React.createElement(
+          "div",
+          { className: "pd-subheader" },
+          React.createElement("h2", { className: "pd-project-title" }, project.title),
+          React.createElement(
+            "button",
+            { className: "secondary", type: "button", onClick: handleAddScene, disabled: actionBusy || projectLoading },
+            "Add Scene"
+          )
+        )
+      : null,
+    content
+  );
+}
+
 function App() {
+  const [activeTab, setActiveTab] = useState("vrbe");
   const [query, setQuery] = useState("");
   const [recordedFrom, setRecordedFrom] = useState("");
   const [recordedTo, setRecordedTo] = useState("");
@@ -131,11 +569,19 @@ function App() {
     { className: "app-shell" },
     React.createElement("h1", { className: "app-title" }, "VRBE"),
     React.createElement("div", { className: "tabs" },
-      React.createElement("button", { className: "tab active", type: "button" }, "VRBE"),
-      React.createElement("button", { className: "tab disabled", type: "button", disabled: true }, "Manual Video Characterization")
+      React.createElement("button", {
+        className: `tab ${activeTab === "vrbe" ? "active" : ""}`,
+        type: "button",
+        onClick: () => setActiveTab("vrbe"),
+      }, "VRBE"),
+      React.createElement("button", {
+        className: `tab ${activeTab === "project" ? "active" : ""}`,
+        type: "button",
+        onClick: () => setActiveTab("project"),
+      }, "Project Design")
     ),
 
-    React.createElement("section", { className: "search-panel" },
+    React.createElement("section", { className: "search-panel", hidden: activeTab !== "vrbe" },
       React.createElement("div", { className: "filters" },
         React.createElement("div", { className: "field" },
           React.createElement("label", null, "Spoken audio / transcript"),
@@ -199,11 +645,7 @@ function App() {
       )
     ),
 
-    React.createElement(
-      "section",
-      { className: "future-slot" },
-      "Future project editor area (reserved): project/scenes, scene script, selected clips."
-    )
+    activeTab === "project" && React.createElement(ProjectDesign)
   );
 }
 
