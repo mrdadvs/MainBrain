@@ -495,10 +495,82 @@ button.danger {
   color: #f08b8b;
 }
 
-.scene-list {
+.scene-workspace {
   margin-top: 12px;
   display: grid;
   gap: 10px;
+}
+
+.scene-tab-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+}
+
+.scene-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.scene-tab {
+  flex: 0 0 auto;
+  max-width: 200px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #0f141d;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: grab;
+  user-select: none;
+}
+
+.scene-tab:active {
+  cursor: grabbing;
+}
+
+.scene-tab.active {
+  background: #141923;
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.scene-tab-number {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.scene-tab-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scene-tab-add {
+  flex: 0 0 auto;
+  min-width: 34px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #293145;
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.scene-tab-add:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .scene-card {
@@ -571,12 +643,19 @@ button.danger {
   cursor: grabbing;
 }
 
-.scene-card.drop-before,
+/* Horizontal drop marks for scene tabs. Inset shadows stay visible inside the scrolling tab row. */
+.scene-tab.drop-before {
+  box-shadow: inset 3px 0 0 0 var(--accent);
+}
+
+.scene-tab.drop-after {
+  box-shadow: inset -3px 0 0 0 var(--accent);
+}
+
 .clip-item.drop-before {
   box-shadow: 0 -3px 0 0 var(--accent);
 }
 
-.scene-card.drop-after,
 .clip-item.drop-after {
   box-shadow: 0 3px 0 0 var(--accent);
 }

@@ -10,13 +10,15 @@ Implemented scope:
 - VRBE tab with search filters and result grid
 - Inline clip playback (no modal/popout)
 - Pagination for large catalogs
-- Project Design tab: select a project, add/edit/delete scenes (autosave to PostgreSQL), show per-scene clip counts
+- Project Design tab: select a project, edit scenes (autosave to PostgreSQL), show per-scene clip counts
+- Project Design scene tabs: one horizontal tab per scene in sort order. The active scene's title, script, notes, and clips appear below the tabs. The `+` tab at the end creates a scene and selects it. Scenes are deleted after confirmation, and the neighboring scene is selected.
 - Project Design clip list per scene: thumbnail, filename, timecodes, duration, A/B-roll, note; click to preview from `start_s` (stops at `end_s`); remove a scene clip (association only)
+- Drag-and-drop reordering of scene tabs and of clips within a scene
 
 Out of scope for this phase:
 - Clip editing, clip trimming, multi-select, or per-card +/- buttons in VRBE
 - Clip reordering across scenes
-- Drag/drop sequencing and scene reordering
+- Keyboard reordering
 - Proxy generation logic
 
 ## Runtime entry points
@@ -90,7 +92,7 @@ Scene clips:
 - The `-` button asks for inline confirmation, then calls `DELETE /api/scene-clips/{id}`. It removes only the association. The video and its media are never deleted.
 
 Drag-and-drop ordering (HTML5 drag events, no extra library):
-- Scenes are reordered by dragging their `⋮⋮` handle within the project. Clips are reordered by dragging their handle within their own scene. Cross-scene clip drags are rejected.
+- Scene tabs are reordered by dragging a tab left or right within the project. Clips are reordered by dragging their `⋮⋮` handle within their own scene. Cross-scene clip drags are rejected.
 - The UI updates immediately. On a failed save, the previous order is restored and an error is shown. Overlapping reorders are blocked while one is saving.
 - Keyboard reordering is not implemented.
 

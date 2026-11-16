@@ -290,7 +290,42 @@ function ClipItem({ clip, sceneId, detail, ui, bindDrag }) {
   );
 }
 
-function SceneCard({ scene, index, clipUi, bindDrag, onSaveBegin, onSaveEnd, onDelete }) {
+function SceneTab({ scene, index, active, bindDrag, onSelect }) {
+  const ref = useRef(null);
+  const label = (scene.title || "").trim() || `Scene ${index + 1}`;
+  const drag = bindDrag("scene", scene.id, null, "x");
+
+  useEffect(() => {
+    if (active && ref.current) ref.current.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [active]);
+
+  return React.createElement(
+    "div",
+    {
+      ref,
+      role: "tab",
+      "aria-selected": active,
+      tabIndex: active ? 0 : -1,
+      title: label,
+      className: `scene-tab${active ? " active" : ""}${drag.markClass ? ` ${drag.markClass}` : ""}`,
+      draggable: true,
+      onClick: () => onSelect(scene.id),
+      onKeyDown: (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect(scene.id);
+        }
+      },
+      onDragStart: drag.handle.onDragStart,
+      onDragEnd: drag.handle.onDragEnd,
+      ...drag.item,
+    },
+    React.createElement("span", { className: "scene-tab-number" }, index + 1),
+    React.createElement("span", { className: "scene-tab-title" }, label)
+  );
+}
+
+function SceneCard({ scene, index, clipUi, bindDrag, onSceneChange, onSaveBegin, onSaveEnd, onDelete }) {
   const [draft, setDraft] = useState(() => ({
     title: scene.title || "",
     script_text: scene.script_text || "",
@@ -340,10 +375,12 @@ function SceneCard({ scene, index, clipUi, bindDrag, onSaveBegin, onSaveEnd, onD
 
   useEffect(() => () => flush(), []);
 
+  // The card can unmount when another tab is selected, so the project state must already hold the latest text.
   const updateField = (field, value) => {
     const next = { ...draftRef.current, [field]: value };
     draftRef.current = next;
     setDraft(next);
+    onSceneChange(scene.id, { [field]: value });
     scheduleSave();
   };
 
@@ -358,15 +395,13 @@ function SceneCard({ scene, index, clipUi, bindDrag, onSaveBegin, onSaveEnd, onD
   };
 
   const clipCount = scene.clips ? scene.clips.length : 0;
-  const drag = bindDrag("scene", scene.id, null);
 
   return React.createElement(
     "article",
-    { className: `scene-card ${drag.markClass}`, ...drag.item },
+    { className: "scene-card" },
     React.createElement(
       "header",
       { className: "scene-card-header" },
-      React.createElement("span", { className: "drag-handle", ...drag.handle }, "⋮⋮"),
       React.createElement("span", { className: "scene-number" }, `Scene ${index + 1}`),
       React.createElement("span", { className: "scene-clip-count" }, `${clipCount} clip${clipCount === 1 ? "" : "s"}`),
       React.createElement("button", { className: "danger", type: "button", onClick: handleDelete }, "Delete")
@@ -464,6 +499,14 @@ function withoutClip(project, clipId) {
   };
 }
 
+// Keeps scene text typed this session. A fresh response may not include a save that is still in flight.
+function withSceneEdits(project, edits) {
+  return {
+    ...project,
+    scenes: project.scenes.map((scene) => (edits[scene.id] ? { ...scene, ...edits[scene.id] } : scene)),
+  };
+}
+
 function ProjectDesign() {
   const [projects, setProjects] = useState([]);
   const [projectsLoading, setProjectsLoading] = useState(true);
@@ -481,9 +524,11 @@ function ProjectDesign() {
   const [videoDetails, setVideoDetails] = useState({});
   const [preview, setPreview] = useState(null);
   const [pendingRemoveClipId, setPendingRemoveClipId] = useState(null);
+  const [activeSceneId, setActiveSceneId] = useState(null);
   const [dropMark, setDropMark] = useState(null);
   const dragRef = useRef(null);
   const reorderBusyRef = useRef(false);
+  const sceneEditsRef = useRef({});
   const detailRequestsRef = useRef(new Set());
   const preferredIdRef = useRef(readStoredProjectId());
   const requestIdRef = useRef(0);
@@ -521,7 +566,7 @@ function ProjectDesign() {
     setProjectError("");
     try {
       const detail = await apiJson(`/api/projects/${id}`);
-      if (requestId === requestIdRef.current) setProject(detail);
+      if (requestId === requestIdRef.current) setProject(withSceneEdits(detail, sceneEditsRef.current));
     } catch (err) {
       if (requestId === requestIdRef.current) {
         setProject(null);
@@ -532,6 +577,11 @@ function ProjectDesign() {
     }
   }, []);
 
+  const onSceneChange = useCallback((sceneId, patch) => {
+    sceneEditsRef.current[sceneId] = { ...(sceneEditsRef.current[sceneId] || {}), ...patch };
+    setProject((p) => (p ? { ...p, scenes: p.scenes.map((s) => (s.id === sceneId ? { ...s, ...patch } : s)) } : p));
+  }, []);
+
   const chooseProject = useCallback((id) => {
     preferredIdRef.current = id;
     setSelectedId(id);
@@ -540,6 +590,7 @@ function ProjectDesign() {
     setPendingDelete(null);
     setPreview(null);
     setPendingRemoveClipId(null);
+    setActiveSceneId(null);
     storeProjectId(id);
     loadProject(id);
   }, [loadProject]);
@@ -607,16 +658,25 @@ function ProjectDesign() {
     setActionBusy(true);
     setActionError("");
     try {
-      await apiJson(`/api/projects/${projectId}/scenes`, {
+      const created = await apiJson(`/api/projects/${projectId}/scenes`, {
         method: "POST",
         body: { title: `Scene ${project.scenes.length + 1}`, script_text: "", notes: "" },
       });
       await loadProject(projectId);
+      setActiveSceneId(created.id);
     } catch (err) {
       setActionError(err.message || "Could not add scene");
     } finally {
       setActionBusy(false);
     }
+  };
+
+  const selectScene = (sceneId) => {
+    if (activeScene && activeScene.id === sceneId) return;
+    setActiveSceneId(sceneId);
+    setPreview(null);
+    setPendingRemoveClipId(null);
+    setPendingDelete(null);
   };
 
   const handleDeleteScene = ({ id, label, clipCount }) => {
@@ -628,12 +688,15 @@ function ProjectDesign() {
     if (!project || !pendingDelete) return;
     const projectId = project.id;
     const { id } = pendingDelete;
+    const index = project.scenes.findIndex((s) => s.id === id);
+    const neighbor = project.scenes[index - 1] ?? project.scenes[index + 1] ?? null;
     setPendingDelete(null);
     setActionBusy(true);
     setActionError("");
     try {
       await apiJson(`/api/scenes/${id}`, { method: "DELETE" });
       await loadProject(projectId);
+      if (activeSceneId === id) setActiveSceneId(neighbor ? neighbor.id : null);
     } catch (err) {
       setActionError(err.message || "Could not delete scene");
     } finally {
@@ -725,7 +788,8 @@ function ProjectDesign() {
 
   // Returns props for a draggable handle and the drop target around one scene or clip.
   // Scenes accept only scenes. Clips accept only clips from the same scene.
-  const bindDrag = (kind, id, sceneId) => {
+  // axis "x" is used for horizontal scene tabs. Otherwise the vertical midpoint decides before/after.
+  const bindDrag = (kind, id, sceneId, axis = "y") => {
     const isMarked = dropMark !== null && dropMark.kind === kind && dropMark.id === id;
     const accepts = (drag) => Boolean(drag)
       && drag.kind === kind
@@ -733,7 +797,9 @@ function ProjectDesign() {
       && (kind === "scene" || drag.sceneId === sceneId);
     const insertBefore = (e) => {
       const rect = e.currentTarget.getBoundingClientRect();
-      return e.clientY < rect.top + rect.height / 2;
+      return axis === "x"
+        ? e.clientX < rect.left + rect.width / 2
+        : e.clientY < rect.top + rect.height / 2;
     };
     const label = kind === "scene" ? "Drag to reorder scene" : "Drag to reorder clip";
 
@@ -747,7 +813,7 @@ function ProjectDesign() {
           dragRef.current = { kind, id, sceneId };
           e.dataTransfer.effectAllowed = "move";
           e.dataTransfer.setData("text/plain", String(id));
-          const card = e.currentTarget.closest(kind === "scene" ? ".scene-card" : ".clip-item");
+          const card = e.currentTarget.closest(kind === "scene" ? ".scene-tab" : ".clip-item");
           if (card) {
             const rect = card.getBoundingClientRect();
             e.dataTransfer.setDragImage(card, e.clientX - rect.left, e.clientY - rect.top);
@@ -791,6 +857,7 @@ function ProjectDesign() {
 
   const status = saveStatusView(saveState);
   const scenes = project ? project.scenes : [];
+  const activeScene = scenes.find((s) => s.id === activeSceneId) || scenes[0] || null;
 
   let content;
   if (projectsError && projects.length === 0) {
@@ -808,22 +875,52 @@ function ProjectDesign() {
     content = React.createElement("div", { className: "pd-message error" }, `Could not load project: ${projectError}`);
   } else if (!project) {
     content = React.createElement("div", { className: "pd-message" }, "Loading project…");
-  } else if (scenes.length === 0) {
-    content = React.createElement("div", { className: "pd-message" }, "This project has no scenes yet. Click Add Scene to start.");
   } else {
+    const tabBar = React.createElement(
+      "div",
+      { className: "scene-tab-bar" },
+      React.createElement(
+        "div",
+        { className: "scene-tabs", role: "tablist", "aria-label": "Scenes" },
+        scenes.map((scene, index) => React.createElement(SceneTab, {
+          key: scene.id,
+          scene,
+          index,
+          active: activeScene !== null && scene.id === activeScene.id,
+          bindDrag,
+          onSelect: selectScene,
+        }))
+      ),
+      React.createElement(
+        "button",
+        {
+          className: "scene-tab-add",
+          type: "button",
+          onClick: handleAddScene,
+          disabled: actionBusy || projectLoading,
+          "aria-label": "Add scene",
+          title: "Add scene",
+        },
+        "+"
+      )
+    );
     content = React.createElement(
       "div",
-      { className: "scene-list" },
-      scenes.map((scene, index) => React.createElement(SceneCard, {
-        key: scene.id,
-        scene,
-        index,
-        clipUi,
-        bindDrag,
-        onSaveBegin,
-        onSaveEnd,
-        onDelete: handleDeleteScene,
-      }))
+      { className: "scene-workspace" },
+      tabBar,
+      activeScene
+        ? React.createElement(SceneCard, {
+            key: activeScene.id,
+            scene: activeScene,
+            index: scenes.indexOf(activeScene),
+            clipUi,
+            bindDrag,
+            onSceneChange,
+            onSaveBegin,
+            onSaveEnd,
+            onDelete: handleDeleteScene,
+          })
+        : React.createElement("div", { className: "pd-message" }, "No scenes yet. Click + to add one.")
     );
   }
 
@@ -896,12 +993,7 @@ function ProjectDesign() {
       ? React.createElement(
           "div",
           { className: "pd-subheader" },
-          React.createElement("h2", { className: "pd-project-title" }, project.title),
-          React.createElement(
-            "button",
-            { className: "secondary", type: "button", onClick: handleAddScene, disabled: actionBusy || projectLoading },
-            "Add Scene"
-          )
+          React.createElement("h2", { className: "pd-project-title" }, project.title)
         )
       : null,
     content
