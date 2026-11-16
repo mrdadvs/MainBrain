@@ -39,6 +39,7 @@ def test_search_vrbe_uses_db_metadata_without_filesystem_checks(monkeypatch):
             "total_count": 1,
             "project_id": None,
             "assigned_project_title": None,
+            "camera_type": "gopro",
         }
     ]
 
@@ -56,6 +57,10 @@ def test_search_vrbe_uses_db_metadata_without_filesystem_checks(monkeypatch):
         uploaded_to=None,
         page=1,
         page_size=24,
+        project_id=None,
+        unassigned=False,
+        recorded_preset="forever",
+        camera="all",
     )
 
     assert result.total_results == 1

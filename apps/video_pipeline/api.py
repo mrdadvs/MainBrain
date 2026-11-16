@@ -11,7 +11,7 @@ import os
 from datetime import date
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
@@ -104,6 +104,7 @@ class SearchResultItem(BaseModel):
     proxy_ready: bool
     project_id: Optional[int] = None
     assigned_project_title: Optional[str] = None
+    camera_type: Optional[str] = None
 
 
 class VideoProjectAssign(BaseModel):
@@ -315,6 +316,28 @@ def get_video_proxy(video_id: int):
     )
 
 
+RecordedPreset = Literal["last_week", "last_month", "six_months", "last_year", "forever"]
+CameraFilter = Literal["all", "drone", "gopro", "sony", "other"]
+
+# Window per preset, applied to the recording date (videos.created_time).
+RECORDED_PRESET_WINDOWS = {
+    "last_week": "7 days",
+    "last_month": "1 month",
+    "six_months": "6 months",
+    "last_year": "1 year",
+}
+
+# Camera is derived from the filename and folder only (no media reads), so it
+# is computed in SQL at query time. Order matters: first match wins.
+_BASENAME_SQL = "regexp_replace(v.path, '^.*/', '')"
+CAMERA_KIND_SQL = f"""CASE
+    WHEN {_BASENAME_SQL} ~* '^DJI' THEN 'drone'
+    WHEN {_BASENAME_SQL} ~* '^G[XHP][0-9]' OR v.path LIKE '%/100GOPRO/%' THEN 'gopro'
+    WHEN v.path LIKE '%/M4ROOT/%' OR {_BASENAME_SQL} ~* '^C[0-9]{{4}}\\.MP4$' THEN 'sony'
+    ELSE 'other'
+END"""
+
+
 @app.get("/api/vrbe/search", response_model=SearchResultsPage)
 def search_vrbe(
     query: Optional[str] = Query(default=None),
@@ -325,7 +348,13 @@ def search_vrbe(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=24, ge=1, le=96),
     project_id: Optional[int] = Query(default=None),
+    unassigned: bool = Query(default=False),
+    recorded_preset: RecordedPreset = Query(default="forever"),
+    camera: CameraFilter = Query(default="all"),
 ):
+    if unassigned and project_id is not None:
+        raise HTTPException(status_code=400, detail="project_id and unassigned are mutually exclusive")
+
     cleaned_query = (query or "").strip().lower()
     query_terms = [t for t in cleaned_query.split() if t]
 
@@ -347,6 +376,10 @@ def search_vrbe(
     if recorded_to is not None:
         where_clauses.append("v.created_time::date <= :recorded_to")
         params["recorded_to"] = recorded_to
+    if recorded_preset in RECORDED_PRESET_WINDOWS:
+        # Videos without a recording date are excluded by any preset other than Forever.
+        where_clauses.append("v.created_time >= now() - CAST(:recorded_window AS interval)")
+        params["recorded_window"] = RECORDED_PRESET_WINDOWS[recorded_preset]
     if uploaded_from is not None:
         where_clauses.append("v.ingested_at::date >= :uploaded_from")
         params["uploaded_from"] = uploaded_from
@@ -356,6 +389,11 @@ def search_vrbe(
     if project_id is not None:
         where_clauses.append("v.project_id = :project_id")
         params["project_id"] = project_id
+    if unassigned:
+        where_clauses.append("v.project_id IS NULL")
+    if camera != "all":
+        where_clauses.append(f"({CAMERA_KIND_SQL}) = :camera")
+        params["camera"] = camera
 
     hits_cte = ""
     hits_join = ""
@@ -425,6 +463,7 @@ def search_vrbe(
             v.proxy_ready,
             v.project_id,
             p.title AS assigned_project_title,
+            {CAMERA_KIND_SQL} AS camera_type,
             {select_hit_cols}
             COUNT(*) OVER() AS total_count
         FROM videos v
@@ -474,6 +513,7 @@ def search_vrbe(
                 proxy_ready=proxy_ready,
                 project_id=row["project_id"],
                 assigned_project_title=row["assigned_project_title"],
+                camera_type=row["camera_type"],
             )
         )
 

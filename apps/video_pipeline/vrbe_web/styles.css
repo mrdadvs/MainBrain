@@ -63,11 +63,74 @@ body {
   padding: 10px;
 }
 
+/* VRBE tab: fixed-height column so only .results-scroll moves. */
+.app-shell.vrbe-layout {
+  height: 100vh;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.app-shell.vrbe-layout .tabs {
+  flex: 0 0 auto;
+}
+
+.vrbe-tab {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.vrbe-tab[hidden] {
+  display: none;
+}
+
+.vrbe-tab .search-panel {
+  flex: 0 0 auto;
+  padding: 8px 10px;
+}
+
+.results-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
 .filters {
   display: grid;
-  grid-template-columns: 2.2fr repeat(4, minmax(160px, 1fr)) auto auto;
-  gap: 8px;
+  grid-template-columns: minmax(180px, 2fr) repeat(5, minmax(110px, 1fr)) auto auto;
+  gap: 6px;
   align-items: end;
+}
+
+.filters .field label {
+  white-space: nowrap;
+}
+
+.panel-footer {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.panel-footer .status-row {
+  margin-top: 0;
+  white-space: nowrap;
+}
+
+.mc-reserved {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 28px;
+}
+
+.panel-footer .pagination {
+  margin-top: 0;
+  flex: 0 0 auto;
 }
 
 .field {
@@ -478,8 +541,11 @@ button.clip-remove {
   margin: 0;
 }
 
-@media (max-width: 1260px) {
+@media (max-width: 900px) {
   .filters {
-    grid-template-columns: repeat(2, minmax(180px, 1fr));
+    grid-template-columns: repeat(4, minmax(120px, 1fr));
+  }
+  .filters > .field:first-child {
+    grid-column: 1 / -1;
   }
 }

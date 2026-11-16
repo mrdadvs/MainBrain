@@ -5,6 +5,7 @@ test rows persist. API route handlers are called directly, like test_api_search.
 """
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import HTTPException
@@ -59,9 +60,35 @@ def _search(**overrides):
     kwargs = dict(
         query=None, recorded_from=None, recorded_to=None,
         uploaded_from=None, uploaded_to=None, page=1, page_size=96, project_id=None,
+        unassigned=False, recorded_preset="forever", camera="all",
     )
     kwargs.update(overrides)
     return api.search_vrbe(**kwargs)
+
+
+def _all_search_items(**overrides) -> list:
+    items: list = []
+    page = 1
+    while True:
+        result = _search(page=page, **overrides)
+        items.extend(result.items)
+        if page >= result.total_pages:
+            return items
+        page += 1
+
+
+def _all_search_ids(**overrides) -> set[int]:
+    return {item.video_id for item in _all_search_items(**overrides)}
+
+
+def _configure_video(conn, video_id, *, path=None, days_ago=0):
+    """Set the source path and recording date; days_ago=None leaves created_time NULL."""
+    created = None if days_ago is None else datetime.now(timezone.utc) - timedelta(days=days_ago)
+    conn.execute(text("""
+        UPDATE videos
+        SET path = COALESCE(:path, path), created_time = :created
+        WHERE id = :id
+    """), {"id": video_id, "path": path, "created": created})
 
 
 def test_assign_and_unassign_video_project(conn):
@@ -107,6 +134,62 @@ def test_search_filters_by_project_id_and_returns_project_fields(conn):
     assert [item.video_id for item in page.items] == [video_a]
     assert page.items[0].project_id == project_a
     assert page.items[0].assigned_project_title == "Filter Project A"
+
+
+def test_search_recorded_presets_use_recording_date_not_import_date(conn):
+    # ingested_at defaults to now() for every test video, so only created_time can
+    # place a video inside or outside a preset window.
+    ages = {"recent": 3, "month": 20, "half_year": 120, "year": 300, "old": 500, "undated": None}
+    ids = {}
+    for name, days_ago in ages.items():
+        video_id = _make_video(conn)
+        _configure_video(conn, video_id, days_ago=days_ago)
+        ids[name] = video_id
+
+    expected = {
+        "last_week": {"recent"},
+        "last_month": {"recent", "month"},
+        "six_months": {"recent", "month", "half_year"},
+        "last_year": {"recent", "month", "half_year", "year"},
+        "forever": {"recent", "month", "half_year", "year", "old", "undated"},
+    }
+    for preset, names in expected.items():
+        found = _all_search_ids(recorded_preset=preset) & set(ids.values())
+        assert found == {ids[n] for n in names}, preset
+
+
+def test_search_camera_filter_uses_filename_and_folder(conn):
+    tag = uuid.uuid4().hex
+    samples = {
+        "gopro": f"/tmp/{tag}/DCIM/100GOPRO/GX010001.MP4",
+        "sony": f"/tmp/{tag}/PRIVATE/M4ROOT/CLIP/C0001.MP4",
+        "drone": f"/tmp/{tag}/DJI_0001.MP4",
+        "other": f"/tmp/{tag}/misc/clip.mp4",
+    }
+    ids = {}
+    for camera, path in samples.items():
+        video_id = _make_video(conn)
+        _configure_video(conn, video_id, path=path)
+        ids[camera] = video_id
+
+    for camera, video_id in ids.items():
+        matches = [item for item in _all_search_items(camera=camera) if item.video_id == video_id]
+        assert len(matches) == 1, camera
+        assert matches[0].camera_type == camera
+
+
+def test_search_unassigned_filter_and_conflict_with_project_id(conn):
+    project_id = _make_project(conn, "Unassigned Filter Project")
+    assigned_id = _make_video(conn)
+    unassigned_id = _make_video(conn)
+    api.assign_video_project(assigned_id, api.VideoProjectAssign(project_id=project_id))
+
+    found = _all_search_ids(unassigned=True) & {assigned_id, unassigned_id}
+    assert found == {unassigned_id}
+
+    with pytest.raises(HTTPException) as conflict:
+        _search(project_id=project_id, unassigned=True)
+    assert conflict.value.status_code == 400
 
 
 def test_deleting_project_unassigns_videos_without_deleting_them(conn):

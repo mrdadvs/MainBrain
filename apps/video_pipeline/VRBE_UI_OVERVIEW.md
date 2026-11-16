@@ -40,10 +40,23 @@ Out of scope for this phase:
 
 Frontend sends filters to `GET /api/vrbe/search`:
 - `query` (spoken/transcript terms)
-- `recorded_from`, `recorded_to`
-- `uploaded_from`, `uploaded_to`
+- `recorded_preset`: `last_week` | `last_month` | `six_months` | `last_year`. Omitted means Forever. Matches `videos.created_time` (recording date), not `ingested_at`. Videos with null `created_time` are excluded by any preset other than Forever.
+- `camera`: `drone` | `gopro` | `sony` | `other`. Omitted means All. See the camera rule below.
+- `uploaded_from`, `uploaded_to` (import date, `ingested_at`)
 - `project_id` (only videos assigned to this project)
+- `unassigned=true` (only videos with `project_id` null). Combining it with `project_id` returns 400.
 - `page`, `page_size`
+
+All filters run server-side against the whole library. Each result includes `project_id`, `assigned_project_title` (null when unassigned), and `camera_type` (`drone`, `gopro`, `sony`, `other`).
+
+Camera rule (computed in SQL at query time, no media reads, no NAS checks, no stored column). The first matching rule wins:
+- `drone`: basename starts with `DJI`. No DJI footage has been verified yet.
+- `gopro`: basename matches `G[XHP]<digit>…`, or the path contains `/100GOPRO/`.
+- `sony`: path contains `/M4ROOT/`, or basename matches `C<4 digits>.MP4`. Brand confirmed as XAVC on a sample file.
+- `other`: everything else.
+Limitations: this is filename and folder based, so it is a heuristic. Drone is unverified. Non-matching files under `/processed/` that use GoPro names are classified as GoPro.
+
+The VRBE tab shows a stationary top panel (transcript search, Recorded, Camera, Project, Uploaded from/to, Search, Reset, status, pagination). Only the results area scrolls. A reserved slot in the panel is kept for future Manual Characterization controls.
 
 Each result includes `project_id` and `assigned_project_title` (null when unassigned).
 
@@ -119,8 +132,9 @@ UI shows this as **Proxy pending** and disables play for that card.
 - Styling: `vrbe_web/styles.css` (dark, compact desktop layout)
 - Page size default: `24`
 - Tabs shown:
-  - VRBE (search)
+  - VRBE (search, with a fixed-height filter panel and a scrolling results area)
   - Project Design (project selector, scenes editor, per-scene clip list with preview and remove)
+- The Project filter list is reloaded from `GET /api/projects` each time the VRBE tab is shown.
 
 ## Safe extension points for next phase
 

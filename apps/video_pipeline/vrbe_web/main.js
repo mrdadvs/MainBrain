@@ -905,11 +905,30 @@ function ProjectDesign() {
   );
 }
 
+const RECORDED_PRESET_OPTIONS = [
+  { value: "last_week", label: "Last week" },
+  { value: "last_month", label: "Last month" },
+  { value: "six_months", label: "6 months" },
+  { value: "last_year", label: "Last year" },
+  { value: "forever", label: "Forever" },
+];
+
+const CAMERA_OPTIONS = [
+  { value: "all", label: "All" },
+  { value: "drone", label: "Drone" },
+  { value: "gopro", label: "GoPro" },
+  { value: "sony", label: "Sony" },
+  { value: "other", label: "Other" },
+];
+
 function App() {
   const [activeTab, setActiveTab] = useState("vrbe");
   const [query, setQuery] = useState("");
-  const [recordedFrom, setRecordedFrom] = useState("");
-  const [recordedTo, setRecordedTo] = useState("");
+  const [recordedPreset, setRecordedPreset] = useState("forever");
+  const [camera, setCamera] = useState("all");
+  const [projectFilter, setProjectFilter] = useState("all");
+  const [projects, setProjects] = useState([]);
+  const [projectsError, setProjectsError] = useState("");
   const [uploadedFrom, setUploadedFrom] = useState("");
   const [uploadedTo, setUploadedTo] = useState("");
   const [page, setPage] = useState(1);
@@ -918,6 +937,21 @@ function App() {
   const [error, setError] = useState("");
   const [activeVideoId, setActiveVideoId] = useState(null);
 
+  const loadProjects = useCallback(async () => {
+    try {
+      const list = await apiJson("/api/projects");
+      setProjects(Array.isArray(list) ? list : []);
+      setProjectsError("");
+    } catch (err) {
+      setProjectsError(err.message || "Could not load projects");
+    }
+  }, []);
+
+  // Reload when the VRBE tab is shown so projects created in Project Design appear here.
+  useEffect(() => {
+    if (activeTab === "vrbe") loadProjects();
+  }, [activeTab, loadProjects]);
+
   const runSearch = useCallback(async (nextPage = 1) => {
     setLoading(true);
     setError("");
@@ -925,8 +959,10 @@ function App() {
 
     const params = new URLSearchParams();
     if (query.trim()) params.set("query", query.trim());
-    if (recordedFrom) params.set("recorded_from", recordedFrom);
-    if (recordedTo) params.set("recorded_to", recordedTo);
+    if (recordedPreset !== "forever") params.set("recorded_preset", recordedPreset);
+    if (camera !== "all") params.set("camera", camera);
+    if (projectFilter === "unassigned") params.set("unassigned", "true");
+    else if (projectFilter !== "all") params.set("project_id", projectFilter);
     if (uploadedFrom) params.set("uploaded_from", uploadedFrom);
     if (uploadedTo) params.set("uploaded_to", uploadedTo);
     params.set("page", String(nextPage));
@@ -943,7 +979,7 @@ function App() {
     } finally {
       setLoading(false);
     }
-  }, [query, recordedFrom, recordedTo, uploadedFrom, uploadedTo]);
+  }, [query, recordedPreset, camera, projectFilter, uploadedFrom, uploadedTo]);
 
   useEffect(() => {
     runSearch(1);
@@ -958,9 +994,11 @@ function App() {
     return `${data.total_results} results • page ${data.page} of ${data.total_pages}`;
   }, [loading, error, data]);
 
+  const projectOptions = projects.map((p) => React.createElement("option", { key: p.id, value: String(p.id) }, p.title));
+
   return React.createElement(
     "div",
-    { className: "app-shell" },
+    { className: activeTab === "vrbe" ? "app-shell vrbe-layout" : "app-shell" },
     React.createElement("h1", { className: "app-title" }, "VRBE"),
     React.createElement("div", { className: "tabs" },
       React.createElement("button", {
@@ -975,67 +1013,94 @@ function App() {
       }, "Project Design")
     ),
 
-    React.createElement("section", { className: "search-panel", hidden: activeTab !== "vrbe" },
-      React.createElement("div", { className: "filters" },
-        React.createElement("div", { className: "field" },
-          React.createElement("label", null, "Spoken audio / transcript"),
-          React.createElement("input", {
-            type: "text",
-            placeholder: "Search spoken words…",
-            value: query,
-            onChange: (e) => setQuery(e.target.value),
-            onKeyDown: (e) => { if (e.key === "Enter") runSearch(1); },
-          })
+    React.createElement("div", { className: "vrbe-tab", hidden: activeTab !== "vrbe" },
+      React.createElement("section", { className: "search-panel" },
+        React.createElement("div", { className: "filters" },
+          React.createElement("div", { className: "field" },
+            React.createElement("label", null, "Spoken audio / transcript"),
+            React.createElement("input", {
+              type: "text",
+              placeholder: "Search spoken words…",
+              value: query,
+              onChange: (e) => setQuery(e.target.value),
+              onKeyDown: (e) => { if (e.key === "Enter") runSearch(1); },
+            })
+          ),
+          React.createElement("div", { className: "field" },
+            React.createElement("label", { htmlFor: "vrbe-recorded" }, "Recorded"),
+            React.createElement("select", {
+              id: "vrbe-recorded",
+              value: recordedPreset,
+              onChange: (e) => setRecordedPreset(e.target.value),
+            }, RECORDED_PRESET_OPTIONS.map((o) => React.createElement("option", { key: o.value, value: o.value }, o.label)))
+          ),
+          React.createElement("div", { className: "field" },
+            React.createElement("label", { htmlFor: "vrbe-camera" }, "Camera"),
+            React.createElement("select", {
+              id: "vrbe-camera",
+              value: camera,
+              onChange: (e) => setCamera(e.target.value),
+            }, CAMERA_OPTIONS.map((o) => React.createElement("option", { key: o.value, value: o.value }, o.label)))
+          ),
+          React.createElement("div", { className: "field" },
+            React.createElement("label", { htmlFor: "vrbe-project" }, "Project"),
+            React.createElement("select", {
+              id: "vrbe-project",
+              value: projectFilter,
+              title: projectsError || undefined,
+              onChange: (e) => setProjectFilter(e.target.value),
+            },
+              React.createElement("option", { value: "all" }, "All"),
+              React.createElement("option", { value: "unassigned" }, "Unassigned"),
+              ...projectOptions
+            )
+          ),
+          React.createElement("div", { className: "field" },
+            React.createElement("label", null, "Uploaded from"),
+            React.createElement("input", { type: "date", value: uploadedFrom, onChange: (e) => setUploadedFrom(e.target.value) })
+          ),
+          React.createElement("div", { className: "field" },
+            React.createElement("label", null, "Uploaded to"),
+            React.createElement("input", { type: "date", value: uploadedTo, onChange: (e) => setUploadedTo(e.target.value) })
+          ),
+          React.createElement("button", { className: "primary", type: "button", onClick: () => runSearch(1), disabled: loading }, "Search"),
+          React.createElement("button", {
+            className: "secondary",
+            type: "button",
+            disabled: loading,
+            onClick: () => {
+              setQuery("");
+              setRecordedPreset("forever");
+              setCamera("all");
+              setProjectFilter("all");
+              setUploadedFrom("");
+              setUploadedTo("");
+            },
+          }, "Reset")
         ),
-        React.createElement("div", { className: "field" },
-          React.createElement("label", null, "Recorded from"),
-          React.createElement("input", { type: "date", value: recordedFrom, onChange: (e) => setRecordedFrom(e.target.value) })
-        ),
-        React.createElement("div", { className: "field" },
-          React.createElement("label", null, "Recorded to"),
-          React.createElement("input", { type: "date", value: recordedTo, onChange: (e) => setRecordedTo(e.target.value) })
-        ),
-        React.createElement("div", { className: "field" },
-          React.createElement("label", null, "Uploaded from"),
-          React.createElement("input", { type: "date", value: uploadedFrom, onChange: (e) => setUploadedFrom(e.target.value) })
-        ),
-        React.createElement("div", { className: "field" },
-          React.createElement("label", null, "Uploaded to"),
-          React.createElement("input", { type: "date", value: uploadedTo, onChange: (e) => setUploadedTo(e.target.value) })
-        ),
-        React.createElement("button", { className: "primary", type: "button", onClick: () => runSearch(1), disabled: loading }, "Search"),
-        React.createElement("button", {
-          className: "secondary",
-          type: "button",
-          disabled: loading,
-          onClick: () => {
-            setQuery("");
-            setRecordedFrom("");
-            setRecordedTo("");
-            setUploadedFrom("");
-            setUploadedTo("");
-            setPage(1);
-            setTimeout(() => runSearch(1), 0);
-          },
-        }, "Reset")
+
+        React.createElement("div", { className: "panel-footer" },
+          React.createElement("div", { className: "status-row" }, resultLabel),
+          // Reserved space for future Manual Characterization controls.
+          React.createElement("div", { className: "mc-reserved" }),
+          React.createElement("div", { className: "pagination" },
+            React.createElement("button", { className: "secondary", type: "button", onClick: () => runSearch(page - 1), disabled: !canPrev }, "Prev"),
+            React.createElement("span", null, `${page} / ${Math.max(1, data.total_pages || 1)}`),
+            React.createElement("button", { className: "secondary", type: "button", onClick: () => runSearch(page + 1), disabled: !canNext }, "Next")
+          )
+        )
       ),
 
-      React.createElement("div", { className: "status-row" }, resultLabel),
-
-      React.createElement("div", { className: "results-grid" },
-        data.items.map((item) => React.createElement(VideoCard, {
-          key: `${item.video_id}-${item.clip_start_s}`,
-          item,
-          isActive: activeVideoId === item.video_id,
-          onActivate: setActiveVideoId,
-          onDeactivate: () => setActiveVideoId(null),
-        }))
-      ),
-
-      React.createElement("div", { className: "pagination" },
-        React.createElement("button", { className: "secondary", type: "button", onClick: () => runSearch(page - 1), disabled: !canPrev }, "Prev"),
-        React.createElement("span", null, `${page} / ${Math.max(1, data.total_pages || 1)}`),
-        React.createElement("button", { className: "secondary", type: "button", onClick: () => runSearch(page + 1), disabled: !canNext }, "Next")
+      React.createElement("div", { className: "results-scroll" },
+        React.createElement("div", { className: "results-grid" },
+          data.items.map((item) => React.createElement(VideoCard, {
+            key: `${item.video_id}-${item.clip_start_s}`,
+            item,
+            isActive: activeVideoId === item.video_id,
+            onActivate: setActiveVideoId,
+            onDeactivate: () => setActiveVideoId(null),
+          }))
+        )
       )
     ),
 
