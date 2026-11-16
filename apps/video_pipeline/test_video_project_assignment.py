@@ -1,4 +1,4 @@
-"""Video -> project assignment, against the real database.
+"""Video -> project assignment and scene/clip ordering, against the real database.
 
 Each test runs inside a transaction that is rolled back at the end, so no
 test rows persist. API route handlers are called directly, like test_api_search.py.
@@ -119,3 +119,101 @@ def test_deleting_project_unassigns_videos_without_deleting_them(conn):
     video = api.get_video(video_id)
     assert video["project_id"] is None
     assert video["assigned_project_title"] is None
+
+
+def _make_scene(project_id: int, title: str) -> int:
+    return api.create_scene(project_id, api.SceneCreate(title=title))["id"]
+
+
+def _attach_clip(scene_id: int, video_id: int, start_s: float) -> int:
+    return api.attach_clip(scene_id, api.ClipAttach(
+        video_id=video_id, start_s=start_s, end_s=start_s + 1.0))["id"]
+
+
+def _order(conn, sql: str, parent_id: int):
+    rows = conn.execute(text(sql), {"id": parent_id}).all()
+    return [row[0] for row in rows], [row[1] for row in rows]
+
+
+SCENES_SQL = "SELECT id, sort_order FROM project_scenes WHERE project_id = :id ORDER BY sort_order, id"
+CLIPS_SQL = "SELECT id, sort_order FROM scene_clips WHERE scene_id = :id ORDER BY sort_order, id"
+
+
+def test_reorder_scenes_persists_contiguous_sort_order(conn):
+    project_id = _make_project(conn, "Reorder Scenes Project")
+    s1, s2, s3 = (_make_scene(project_id, t) for t in ("One", "Two", "Three"))
+
+    assert api.reorder_scenes(project_id, api.ReorderRequest(ids=[s3, s1, s2])) == {"ok": True}
+
+    ids, orders = _order(conn, SCENES_SQL, project_id)
+    assert ids == [s3, s1, s2]
+    assert orders == [0, 1, 2]
+
+
+def test_reorder_clips_within_scene_persists(conn):
+    project_id = _make_project(conn, "Reorder Clips Project")
+    scene_id = _make_scene(project_id, "Scene")
+    video_id = _make_video(conn)
+    c1, c2, c3 = (_attach_clip(scene_id, video_id, start) for start in (1.0, 5.0, 9.0))
+
+    assert api.reorder_clips(scene_id, api.ReorderRequest(ids=[c2, c3, c1])) == {"ok": True}
+
+    ids, orders = _order(conn, CLIPS_SQL, scene_id)
+    assert ids == [c2, c3, c1]
+    assert orders == [0, 1, 2]
+
+
+def test_reorder_rejects_duplicate_ids_without_changing_order(conn):
+    project_id = _make_project(conn, "Duplicate Reorder Project")
+    s1, s2 = (_make_scene(project_id, t) for t in ("A", "B"))
+    before = _order(conn, SCENES_SQL, project_id)
+
+    with pytest.raises(HTTPException) as exc:
+        api.reorder_scenes(project_id, api.ReorderRequest(ids=[s2, s2]))
+    assert exc.value.status_code == 400
+
+    assert _order(conn, SCENES_SQL, project_id) == before
+
+
+def test_reorder_rejects_foreign_or_partial_ids_without_changing_order(conn):
+    project_id = _make_project(conn, "Foreign Reorder Project")
+    other_project = _make_project(conn, "Other Project")
+    s1, s2 = (_make_scene(project_id, t) for t in ("A", "B"))
+    foreign = _make_scene(other_project, "Elsewhere")
+    before = _order(conn, SCENES_SQL, project_id)
+
+    with pytest.raises(HTTPException) as foreign_exc:
+        api.reorder_scenes(project_id, api.ReorderRequest(ids=[s2, foreign]))
+    assert foreign_exc.value.status_code == 409
+
+    with pytest.raises(HTTPException) as partial_exc:
+        api.reorder_scenes(project_id, api.ReorderRequest(ids=[s2]))
+    assert partial_exc.value.status_code == 409
+
+    assert _order(conn, SCENES_SQL, project_id) == before
+
+
+def test_reorder_clips_rejects_clip_from_other_scene(conn):
+    project_id = _make_project(conn, "Cross Scene Project")
+    scene_a = _make_scene(project_id, "A")
+    scene_b = _make_scene(project_id, "B")
+    video_id = _make_video(conn)
+    a1, a2 = (_attach_clip(scene_a, video_id, s) for s in (1.0, 2.0))
+    b1 = _attach_clip(scene_b, video_id, 3.0)
+    before = _order(conn, CLIPS_SQL, scene_a)
+
+    with pytest.raises(HTTPException) as exc:
+        api.reorder_clips(scene_a, api.ReorderRequest(ids=[a2, b1, a1]))
+    assert exc.value.status_code == 409
+
+    assert _order(conn, CLIPS_SQL, scene_a) == before
+
+
+def test_reorder_returns_404_for_missing_parent(conn):
+    with pytest.raises(HTTPException) as scenes_exc:
+        api.reorder_scenes(999_999_999, api.ReorderRequest(ids=[]))
+    assert scenes_exc.value.status_code == 404
+
+    with pytest.raises(HTTPException) as clips_exc:
+        api.reorder_clips(999_999_999, api.ReorderRequest(ids=[]))
+    assert clips_exc.value.status_code == 404

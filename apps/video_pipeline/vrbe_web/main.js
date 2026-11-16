@@ -199,8 +199,9 @@ function ClipPlayer({ src, startS, endS, onClose }) {
   );
 }
 
-function ClipItem({ clip, detail, ui }) {
+function ClipItem({ clip, sceneId, detail, ui, bindDrag }) {
   const filename = clip.video_path ? clip.video_path.split(/[\\/]/).pop() : `Video ${clip.video_id}`;
+  const drag = bindDrag("clip", clip.id, sceneId);
   const data = detail && detail.data;
   const proxyReady = Boolean(data && data.proxy_ready && data.proxy_url);
   const previewing = ui.preview !== null && ui.preview.clipId === clip.id;
@@ -220,10 +221,11 @@ function ClipItem({ clip, detail, ui }) {
 
   return React.createElement(
     "div",
-    { className: "clip-item" },
+    { className: `clip-item ${drag.markClass}`, ...drag.item },
     React.createElement(
       "div",
       { className: "clip-row" },
+      React.createElement("span", { className: "drag-handle", ...drag.handle }, "⋮⋮"),
       React.createElement(
         "button",
         {
@@ -285,7 +287,7 @@ function ClipItem({ clip, detail, ui }) {
   );
 }
 
-function SceneCard({ scene, index, clipUi, onSaveBegin, onSaveEnd, onDelete }) {
+function SceneCard({ scene, index, clipUi, bindDrag, onSaveBegin, onSaveEnd, onDelete }) {
   const [draft, setDraft] = useState(() => ({
     title: scene.title || "",
     script_text: scene.script_text || "",
@@ -353,13 +355,15 @@ function SceneCard({ scene, index, clipUi, onSaveBegin, onSaveEnd, onDelete }) {
   };
 
   const clipCount = scene.clips ? scene.clips.length : 0;
+  const drag = bindDrag("scene", scene.id, null);
 
   return React.createElement(
     "article",
-    { className: "scene-card" },
+    { className: `scene-card ${drag.markClass}`, ...drag.item },
     React.createElement(
       "header",
       { className: "scene-card-header" },
+      React.createElement("span", { className: "drag-handle", ...drag.handle }, "⋮⋮"),
       React.createElement("span", { className: "scene-number" }, `Scene ${index + 1}`),
       React.createElement("span", { className: "scene-clip-count" }, `${clipCount} clip${clipCount === 1 ? "" : "s"}`),
       React.createElement("button", { className: "danger", type: "button", onClick: handleDelete }, "Delete")
@@ -409,12 +413,42 @@ function SceneCard({ scene, index, clipUi, onSaveBegin, onSaveEnd, onDelete }) {
             scene.clips.map((clip) => React.createElement(ClipItem, {
               key: clip.id,
               clip,
+              sceneId: scene.id,
               detail: clipUi.details[clip.video_id],
               ui: clipUi,
+              bindDrag,
             }))
           )
     )
   );
+}
+
+// Returns ids reordered so that fromId sits before or after targetId. Unknown ids are left unchanged.
+function moveId(ids, fromId, targetId, before) {
+  if (fromId === targetId || !ids.includes(fromId) || !ids.includes(targetId)) return ids;
+  const rest = ids.filter((id) => id !== fromId);
+  const insertAt = rest.indexOf(targetId) + (before ? 0 : 1);
+  return [...rest.slice(0, insertAt), fromId, ...rest.slice(insertAt)];
+}
+
+function sameIds(a, b) {
+  return a.length === b.length && a.every((id, i) => id === b[i]);
+}
+
+// Orders items by the position of their id in ids. Items not listed in ids go last.
+function sortByIds(items, ids) {
+  const rank = new Map(ids.map((id, i) => [id, i]));
+  const rankOf = (item) => (rank.has(item.id) ? rank.get(item.id) : ids.length);
+  return [...items].sort((a, b) => rankOf(a) - rankOf(b));
+}
+
+function withClipOrder(project, sceneId, ids) {
+  return {
+    ...project,
+    scenes: project.scenes.map((scene) => (
+      scene.id === sceneId ? { ...scene, clips: sortByIds(scene.clips || [], ids) } : scene
+    )),
+  };
 }
 
 function withoutClip(project, clipId) {
@@ -444,6 +478,9 @@ function ProjectDesign() {
   const [videoDetails, setVideoDetails] = useState({});
   const [preview, setPreview] = useState(null);
   const [pendingRemoveClipId, setPendingRemoveClipId] = useState(null);
+  const [dropMark, setDropMark] = useState(null);
+  const dragRef = useRef(null);
+  const reorderBusyRef = useRef(false);
   const detailRequestsRef = useRef(new Set());
   const preferredIdRef = useRef(readStoredProjectId());
   const requestIdRef = useRef(0);
@@ -625,6 +662,115 @@ function ProjectDesign() {
     }
   };
 
+  const clearDrag = () => {
+    dragRef.current = null;
+    setDropMark(null);
+  };
+
+  // Applies the new order at once, saves it, and restores previousIds if the save fails.
+  const commitOrder = async (url, nextIds, previousIds, apply, failureMessage) => {
+    if (reorderBusyRef.current) {
+      setActionError("Wait for the previous reorder to finish saving");
+      return;
+    }
+    reorderBusyRef.current = true;
+    setActionError("");
+    apply(nextIds);
+    try {
+      await apiJson(url, { method: "PUT", body: { ids: nextIds } });
+    } catch (err) {
+      apply(previousIds);
+      setActionError(`${failureMessage}: ${err.message || "request failed"}`);
+    } finally {
+      reorderBusyRef.current = false;
+    }
+  };
+
+  const dropOn = (kind, targetId, sceneId, before) => {
+    const drag = dragRef.current;
+    clearDrag();
+    if (!project || !drag) return;
+    const projectId = project.id;
+
+    if (kind === "scene") {
+      const currentIds = project.scenes.map((scene) => scene.id);
+      const nextIds = moveId(currentIds, drag.id, targetId, before);
+      if (sameIds(currentIds, nextIds)) return;
+      commitOrder(
+        `/api/projects/${projectId}/scenes/order`,
+        nextIds,
+        currentIds,
+        (ids) => setProject((p) => (p && p.id === projectId ? { ...p, scenes: sortByIds(p.scenes, ids) } : p)),
+        "Could not save scene order"
+      );
+      return;
+    }
+
+    const scene = project.scenes.find((s) => s.id === sceneId);
+    if (!scene) return;
+    const currentIds = (scene.clips || []).map((clip) => clip.id);
+    const nextIds = moveId(currentIds, drag.id, targetId, before);
+    if (sameIds(currentIds, nextIds)) return;
+    commitOrder(
+      `/api/scenes/${sceneId}/clips/order`,
+      nextIds,
+      currentIds,
+      (ids) => setProject((p) => (p && p.id === projectId ? withClipOrder(p, sceneId, ids) : p)),
+      "Could not save clip order"
+    );
+  };
+
+  // Returns props for a draggable handle and the drop target around one scene or clip.
+  // Scenes accept only scenes. Clips accept only clips from the same scene.
+  const bindDrag = (kind, id, sceneId) => {
+    const isMarked = dropMark !== null && dropMark.kind === kind && dropMark.id === id;
+    const accepts = (drag) => Boolean(drag)
+      && drag.kind === kind
+      && drag.id !== id
+      && (kind === "scene" || drag.sceneId === sceneId);
+    const insertBefore = (e) => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      return e.clientY < rect.top + rect.height / 2;
+    };
+    const label = kind === "scene" ? "Drag to reorder scene" : "Drag to reorder clip";
+
+    return {
+      markClass: isMarked ? (dropMark.before ? "drop-before" : "drop-after") : "",
+      handle: {
+        draggable: true,
+        title: label,
+        "aria-label": label,
+        onDragStart: (e) => {
+          dragRef.current = { kind, id, sceneId };
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", String(id));
+          const card = e.currentTarget.closest(kind === "scene" ? ".scene-card" : ".clip-item");
+          if (card) {
+            const rect = card.getBoundingClientRect();
+            e.dataTransfer.setDragImage(card, e.clientX - rect.left, e.clientY - rect.top);
+          }
+        },
+        onDragEnd: clearDrag,
+      },
+      item: {
+        onDragOver: (e) => {
+          if (!accepts(dragRef.current)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = "move";
+          const before = insertBefore(e);
+          setDropMark((m) => (m && m.kind === kind && m.id === id && m.before === before ? m : { kind, id, before }));
+        },
+        onDrop: (e) => {
+          if (!accepts(dragRef.current)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          dropOn(kind, id, sceneId, insertBefore(e));
+        },
+      },
+    };
+  };
+
   const clipUi = {
     details: videoDetails,
     preview,
@@ -670,6 +816,7 @@ function ProjectDesign() {
         scene,
         index,
         clipUi,
+        bindDrag,
         onSaveBegin,
         onSaveEnd,
         onDelete: handleDeleteScene,

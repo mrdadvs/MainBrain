@@ -353,10 +353,34 @@ button.danger {
 
 .clip-row {
   display: grid;
-  grid-template-columns: 132px minmax(0, 1fr) auto;
+  grid-template-columns: auto 132px minmax(0, 1fr) auto;
   gap: 10px;
   align-items: start;
   padding: 6px;
+}
+
+.drag-handle {
+  cursor: grab;
+  color: var(--muted);
+  user-select: none;
+  font-size: 12px;
+  line-height: 1;
+  padding: 4px 2px;
+  letter-spacing: -2px;
+}
+
+.drag-handle:active {
+  cursor: grabbing;
+}
+
+.scene-card.drop-before,
+.clip-item.drop-before {
+  box-shadow: 0 -3px 0 0 var(--accent);
+}
+
+.scene-card.drop-after,
+.clip-item.drop-after {
+  box-shadow: 0 3px 0 0 var(--accent);
 }
 
 .clip-thumb-btn {

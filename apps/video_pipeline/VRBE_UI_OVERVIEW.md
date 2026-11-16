@@ -60,12 +60,19 @@ Uses the existing project endpoints. PostgreSQL is the only store (no NAS JSON, 
 - `POST /api/projects/{id}/scenes` adds a scene.
 - `PATCH /api/scenes/{id}` autosaves title, script, and notes (700 ms debounce, plus flush on blur).
 - `DELETE /api/scenes/{id}` deletes a scene after confirmation. Its scene clips are removed. Videos are not.
+- `PUT /api/projects/{id}/scenes/order` with `{"ids": [...]}` reorders a project's scenes. The IDs must be exactly the project's scenes (409 otherwise). Duplicates return 400.
+- `PUT /api/scenes/{id}/clips/order` with `{"ids": [...]}` reorders a scene's clips using the same rules.
 
 Scene clips:
 - Each clip row shows the thumbnail (`thumbnail_url`, falling back to the video thumbnail, then a placeholder), filename (basename of `video_path`), `start_seconds` → `end_seconds`, duration, A-roll/B-roll, and note.
 - Video availability comes from `GET /api/videos/{video_id}` (`proxy_ready`, `proxy_url`). Clips without a ready proxy show "Proxy pending" and their thumbnail is disabled.
 - Clicking the thumbnail previews the clip in an inline `<video>` that uses the existing `proxy_url`. It seeks to `start_seconds`, pauses near `end_seconds`, and scrubbing past the end keeps playing.
 - The `-` button asks for inline confirmation, then calls `DELETE /api/scene-clips/{id}`. It removes only the association. The video and its media are never deleted.
+
+Drag-and-drop ordering (HTML5 drag events, no extra library):
+- Scenes are reordered by dragging their `⋮⋮` handle within the project. Clips are reordered by dragging their handle within their own scene. Cross-scene clip drags are rejected.
+- The UI updates immediately. On a failed save, the previous order is restored and an error is shown. Overlapping reorders are blocked while one is saving.
+- Keyboard reordering is not implemented.
 
 Backend result filtering currently includes only ready items:
 - `has_transcript = true`

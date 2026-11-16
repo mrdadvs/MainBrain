@@ -85,6 +85,10 @@ class ClipAttach(BaseModel):
     note: Optional[str] = None
 
 
+class ReorderRequest(BaseModel):
+    ids: list[int]
+
+
 class SearchResultItem(BaseModel):
     video_id: int
     filename: str
@@ -630,7 +634,44 @@ def delete_project(project_id: int):
         db.commit()
 
 
+def _apply_sort_order(db, parent_table: str, child_table: str, fk_column: str,
+                      parent_id: int, ids: list[int], parent_label: str) -> None:
+    """Rewrite child sort_order to 0..n-1 in the order given by ids.
+
+    ids must be exactly the set of children belonging to parent_id. The caller
+    owns the transaction and must commit. Table and column names are internal
+    constants, never user input.
+    """
+    # Locking the parent serializes this reorder with child inserts (FK KEY SHARE).
+    locked = db.execute(text(f"SELECT 1 FROM {parent_table} WHERE id = :id FOR UPDATE"),
+                        {"id": parent_id}).scalar()
+    if not locked:
+        raise HTTPException(status_code=404, detail=f"{parent_label} not found")
+
+    if len(set(ids)) != len(ids):
+        raise HTTPException(status_code=400, detail="Duplicate IDs in reorder request")
+
+    current = {row[0] for row in db.execute(
+        text(f"SELECT id FROM {child_table} WHERE {fk_column} = :pid"), {"pid": parent_id})}
+    if current != set(ids):
+        raise HTTPException(status_code=409,
+                            detail="Reorder IDs must match the current items exactly")
+
+    for position, child_id in enumerate(ids):
+        db.execute(text(f"UPDATE {child_table} SET sort_order = :pos WHERE id = :id"),
+                   {"pos": position, "id": child_id})
+
+
 # --- Scenes ---
+
+@app.put("/api/projects/{project_id}/scenes/order")
+def reorder_scenes(project_id: int, body: ReorderRequest):
+    with get_db() as db:
+        _apply_sort_order(db, "projects", "project_scenes", "project_id",
+                          project_id, body.ids, "Project")
+        db.commit()
+    return {"ok": True}
+
 
 @app.post("/api/projects/{project_id}/scenes", status_code=201)
 def create_scene(project_id: int, body: SceneCreate):
@@ -750,6 +791,15 @@ def attach_clip(scene_id: int, body: ClipAttach):
         "note":          row["note"] or "",
         "thumbnail_url": _thumb_url(sha256, body.start_s),
     }
+
+
+@app.put("/api/scenes/{scene_id}/clips/order")
+def reorder_clips(scene_id: int, body: ReorderRequest):
+    with get_db() as db:
+        _apply_sort_order(db, "project_scenes", "scene_clips", "scene_id",
+                          scene_id, body.ids, "Scene")
+        db.commit()
+    return {"ok": True}
 
 
 @app.delete("/api/scene-clips/{clip_id}", status_code=204)
