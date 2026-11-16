@@ -67,3 +67,43 @@ Methods:
 - `savitzky_golay` (with `sg_poly_order`, typically 2)
 
 Smoothing is done by projecting fixed plane control points into each frame, smoothing image-space point trajectories, then refitting per-frame homographies. Unreliable or discontinuous segments are isolated and not smoothed across.
+
+## Artwork builders (`animation_utils.artwork`)
+
+Hand-drawn chalk artwork built from independently drawable elements. Every element has an `element_id`, `kind`, `z_order`, `anchor_xy`, `parent_id`, `rotation_rad`, `scale`, and `render(shape) -> RGBA`.
+
+Layers:
+
+- `elements/`: individual builders
+  - `paths.py`: `PathElement` (stems and branches share one class). `growth` in 0..1 draws a partial path by arc length. `stem_element`, `branch_elements`, `plan_branches`, `StemParams`, `BranchParams`.
+  - `leaves.py`: `LeafElement` scales around its base. `plan_leaves`, `LeafParams` (`max_count`, `length_px`, `half_width_frac`, `palette`, ...).
+  - `flowers.py`: `FlowerElement` scales around its centre. `plan_flowers`, `FlowerParams` (`petal_counts`, `base_radius_px`, `palette`, `center_color`, ...).
+- `composites/vines.py`: `VineSpec` (seed, canvas size, stem, branches, optional leaves, flowers, chalk texture) and `build_vine_elements(spec) -> VineArtwork` (element list, not a flattened image).
+- `composites/layers.py`: `compose`, `over_checkerboard` (flatten to BGR for OpenCV writers).
+- `effects/growth.py`: `GrowthTiming`, `plan_windows`, `pose_elements`, `completion_time`, and easings `ease_out_cubic` and `ease_out_back`.
+
+Presets: `approved_flowering_vine(seed=42)` is the approved design. `alternate_flowering_vine(seed=7)` is a variation. Stage presets (`stage1_stem_vine`, `stage2_leafy_vine`) are also available.
+
+```python
+from animation_utils.artwork.composites.vines import (
+    approved_flowering_vine, build_vine_elements, render_vine, render_growth_frame, texture_edge_mask,
+)
+from animation_utils.artwork.effects.growth import GrowthTiming, plan_windows, completion_time
+
+spec = approved_flowering_vine()
+art = build_vine_elements(spec)                  # independent elements, z-ordered and parented
+still = render_vine(spec, art.elements)          # fully assembled alpha-over RGBA (H, W, 4)
+
+windows = plan_windows(art.elements, GrowthTiming())   # start times derived from attachment points
+edge_mask = texture_edge_mask(spec, art.elements)       # keeps partial frames flicker-free
+frame = render_growth_frame(spec, art.elements, windows, t=6.0, edge_mask=edge_mask)
+assert completion_time(windows) <= 13.38
+```
+
+Notes:
+
+- `render_vine(..., composite="replace")` reproduces approved stills exactly. Default `"over"` is true alpha compositing.
+- `build_vine_elements` is deterministic for the same `VineSpec`. Variations never change the presets.
+- Growth timing is derived from each element's arc-length attachment point on its parent path. Leaves scale up after their parent reaches them. Flowers use `ease_out_back` pop-in with about 7% overshoot.
+- Texture is fixed in canvas coordinates. Pass the `edge_mask` from `texture_edge_mask` for every frame of an animation.
+- Project-specific canvas size, placement, timing and output paths belong in the project folder, not in this package.
