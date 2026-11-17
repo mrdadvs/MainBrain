@@ -84,6 +84,13 @@ services:
         bind:
           propagation: rprivate
         read_only: true
+      # MainBrain knowledge repo - read-only, exposed only inside the Architect workspace
+      - type: bind
+        source: /home/mdv/projects/mainbrain-knowledge
+        target: /home/node/.openclaw/workspace/architect/knowledge
+        bind:
+          propagation: rprivate
+        read_only: true
     
     ports:
       # Gateway only accessible from localhost (not remotely accessible)
