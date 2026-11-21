@@ -100,8 +100,10 @@ function VideoCard({
   // Clicks on the card select it (Ctrl/Shift modify the selection); only a plain thumbnail click starts playback.
   const handleCardClick = (e) => onSelect(item.video_id, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey });
   const handleCardMouseDown = (e) => { if (e.shiftKey) e.preventDefault(); };
+  const isImage = item.media_type === "image";
+  const canPreview = isImage ? Boolean(item.original_url) : Boolean(item.proxy_ready);
   const handleThumbClick = (e) => {
-    if (!item.proxy_ready || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (!canPreview || e.ctrlKey || e.metaKey || e.shiftKey) return;
     if (isActive) onDeactivate();
     else onActivate(item.video_id);
   };
@@ -196,7 +198,16 @@ function VideoCard({
           "aria-label": `Select ${item.filename}`,
         })
       ),
-      isActive && item.proxy_ready
+      isActive && isImage && item.original_url
+        ? React.createElement("img", {
+            className: "inline-image",
+            src: item.original_url,
+            alt: item.filename,
+            loading: "lazy",
+            title: "Click to close photo",
+            onClick: (e) => { e.stopPropagation(); onDeactivate(); },
+          })
+        : isActive && item.proxy_ready
         ? React.createElement("video", {
             className: "inline-player",
             ref: videoRef,
@@ -211,8 +222,8 @@ function VideoCard({
               className: "thumb-btn",
               type: "button",
               onClick: handleThumbClick,
-              "aria-disabled": !item.proxy_ready,
-              title: item.proxy_ready ? "Play clip inline" : "Proxy pending",
+              "aria-disabled": !canPreview,
+              title: canPreview ? (isImage ? "Show full photo" : "Play clip inline") : (isImage ? "Thumbnail pending" : "Proxy pending"),
             },
             item.thumbnail_url
               ? React.createElement("img", { className: "thumb-img", src: item.thumbnail_url, alt: item.filename, loading: "lazy" })
@@ -220,10 +231,12 @@ function VideoCard({
           ),
       React.createElement("div", { className: "card-body" },
         actionBar,
+        isImage && React.createElement("span", { className: "media-badge", title: "Still photo" }, "Photo"),
         React.createElement("div", { className: "filename", title: item.filename }, item.filename),
-        React.createElement("div", { className: "meta" }, `Clip ${clipLabel} • Recorded ${fmtIsoShort(item.recorded_at)} • Uploaded ${fmtIsoShort(item.uploaded_at)}`),
+        React.createElement("div", { className: "meta" }, `${isImage ? "Photo" : `Clip ${clipLabel}`} • Recorded ${fmtIsoShort(item.recorded_at)} • Uploaded ${fmtIsoShort(item.uploaded_at)}`),
         item.processing_status === "failed" && React.createElement("div", { className: "meta warn" }, "Processing failed"),
-        item.processing_status === "partial" && React.createElement("div", { className: "meta warn" }, item.proxy_ready ? "Partially processed" : "Proxy pending"),
+        item.processing_status === "partial" && React.createElement("div", { className: "meta warn" },
+          isImage ? "Thumbnail pending" : item.proxy_ready ? "Partially processed" : "Proxy pending"),
         React.createElement("div", { className: "snippet" }, item.transcript_match || "No transcript available.")
       )
     )
@@ -346,24 +359,70 @@ function ClipInlinePlayer({ src, startS, endS }) {
 
 // One clip in the scene grid. It matches the VRBE card layout: the thumbnail (or the inline player once
 // playing) sits above the metadata, and the drag handle and remove button sit in the header row.
+// Editable display length for a still photo on the timeline. Saves on blur or Enter; invalid input is reverted.
+function PhotoDurationField({ clip, busy, onSave }) {
+  const current = Math.max(0, clip.end_seconds - clip.start_seconds);
+  const [value, setValue] = useState(current.toFixed(2));
+  useEffect(() => setValue(current.toFixed(2)), [current]);
+
+  const commit = () => {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed) || parsed < 0.5 || parsed > 3600) {
+      setValue(current.toFixed(2));
+      return;
+    }
+    if (Math.abs(parsed - current) >= 0.005) onSave(clip.id, parsed);
+  };
+
+  return React.createElement(
+    "label",
+    { className: "photo-duration", title: "Display length on the timeline" },
+    React.createElement("span", null, "Show for"),
+    React.createElement("input", {
+      type: "number",
+      min: 0.5,
+      max: 3600,
+      step: 0.5,
+      value,
+      disabled: busy,
+      onChange: (e) => setValue(e.target.value),
+      onBlur: commit,
+      onKeyDown: (e) => { if (e.key === "Enter") e.currentTarget.blur(); },
+    }),
+    React.createElement("span", null, "s")
+  );
+}
+
 function ClipItem({ clip, sceneId, detail, ui, bindDrag }) {
   const filename = clip.video_path ? clip.video_path.split(/[\\/]/).pop() : `Video ${clip.video_id}`;
   const drag = bindDrag("clip", clip.id, sceneId, "x");
   const data = detail && detail.data;
-  const proxyReady = Boolean(data && data.proxy_ready && data.proxy_url);
-  const playing = proxyReady && ui.playingClipId === clip.id;
+  const isImage = clip.media_type === "image";
+  const photoUrl = isImage ? `/api/vrbe/videos/${clip.video_id}/original` : null;
+  const proxyReady = !isImage && Boolean(data && data.proxy_ready && data.proxy_url);
+  const canPreview = isImage || proxyReady;
+  const playing = canPreview && ui.playingClipId === clip.id;
   const confirming = ui.pendingRemoveClipId === clip.id;
   const duration = Math.max(0, clip.end_seconds - clip.start_seconds);
   const isARoll = clip.clip_type === "A-roll";
 
   let availability = null;
-  if (!proxyReady) {
+  if (!canPreview) {
     if (!detail) availability = { text: "Loading video…", cls: "meta" };
     else if (detail.error) availability = { text: "Video details unavailable", cls: "meta error" };
     else availability = { text: "Proxy pending", cls: "meta warn" };
   }
 
-  const media = playing
+  const media = playing && isImage
+    ? React.createElement("img", {
+        key: `${clip.id}-photo`,
+        className: "inline-image",
+        src: photoUrl,
+        alt: filename,
+        title: "Click to close photo",
+        onClick: () => ui.onPlay(null),
+      })
+    : playing
     ? React.createElement(ClipInlinePlayer, {
         key: `${clip.id}-player`,
         src: data.proxy_url,
@@ -375,8 +434,8 @@ function ClipItem({ clip, sceneId, detail, ui, bindDrag }) {
         {
           className: "thumb-btn",
           type: "button",
-          disabled: !proxyReady,
-          title: proxyReady ? "Play clip inline" : availability.text,
+          disabled: !canPreview,
+          title: canPreview ? (isImage ? "Show full photo" : "Play clip inline") : availability.text,
           onClick: () => ui.onPlay(clip.id),
         },
         React.createElement(ClipThumb, {
@@ -406,11 +465,13 @@ function ClipItem({ clip, sceneId, detail, ui, bindDrag }) {
           onClick: () => ui.onRequestRemove(clip),
         }, "-")
       ),
-      React.createElement(
-        "div",
-        { className: "meta" },
-        `${fmtTimecode(clip.start_seconds)} → ${fmtTimecode(clip.end_seconds)} • ${duration.toFixed(2)} s`
-      ),
+      isImage
+        ? React.createElement(PhotoDurationField, { clip, busy: ui.busy, onSave: ui.onSetDuration })
+        : React.createElement(
+            "div",
+            { className: "meta" },
+            `${fmtTimecode(clip.start_seconds)} → ${fmtTimecode(clip.end_seconds)} • ${duration.toFixed(2)} s`
+          ),
       React.createElement(
         "span",
         { className: `clip-type ${isARoll ? "a-roll" : "b-roll"}` },
@@ -636,6 +697,21 @@ function withoutClip(project, clipId) {
     scenes: project.scenes.map((scene) => ({
       ...scene,
       clips: (scene.clips || []).filter((clip) => clip.id !== clipId),
+    })),
+  };
+}
+
+// Replaces the timing fields of one clip with the server's saved values.
+function withClipDuration(project, clipId, saved) {
+  return {
+    ...project,
+    scenes: project.scenes.map((scene) => ({
+      ...scene,
+      clips: (scene.clips || []).map((clip) => (
+        clip.id === clipId
+          ? { ...clip, start_seconds: saved.start_seconds, end_seconds: saved.end_seconds }
+          : clip
+      )),
     })),
   };
 }
@@ -874,6 +950,25 @@ function ProjectDesign() {
     setDropMark(null);
   };
 
+  // Saves a new display length for a photo clip. The server returns the stored timing, which replaces the local copy.
+  const saveClipDuration = async (clipId, durationS) => {
+    if (!project) return;
+    const projectId = project.id;
+    setActionBusy(true);
+    setActionError("");
+    try {
+      const saved = await apiJson(`/api/scene-clips/${clipId}`, {
+        method: "PATCH",
+        body: { duration_s: durationS },
+      });
+      setProject((p) => (p && p.id === projectId ? withClipDuration(p, clipId, saved) : p));
+    } catch (err) {
+      setActionError(err.message || "Could not update photo duration");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   // Applies the new order at once, saves it, and restores previousIds if the save fails.
   const commitOrder = async (url, nextIds, previousIds, apply, failureMessage) => {
     if (reorderBusyRef.current) {
@@ -994,6 +1089,7 @@ function ProjectDesign() {
     },
     onCancelRemove: () => setPendingRemoveClipId(null),
     onConfirmRemove: confirmRemoveClip,
+    onSetDuration: saveClipDuration,
   };
 
   const status = saveStatusView(saveState);
@@ -1155,6 +1251,12 @@ const CAMERA_OPTIONS = [
   { value: "gopro", label: "GoPro" },
   { value: "sony", label: "Sony" },
   { value: "other", label: "Other" },
+];
+
+const MEDIA_OPTIONS = [
+  { value: "all", label: "All media" },
+  { value: "video", label: "Videos" },
+  { value: "image", label: "Photos" },
 ];
 
 const EMPTY_SELECTION = { loading: false, detail: null, usages: [], error: "" };
@@ -1436,6 +1538,7 @@ function App() {
   const [query, setQuery] = useState("");
   const [recordedPreset, setRecordedPreset] = useState("forever");
   const [camera, setCamera] = useState("all");
+  const [media, setMedia] = useState("all");
   const [projectFilter, setProjectFilter] = useState("all");
   const [projects, setProjects] = useState([]);
   const [projectsError, setProjectsError] = useState("");
@@ -1708,10 +1811,11 @@ function App() {
     if (recordedPreset !== "forever") params.set("recorded_preset", recordedPreset);
     if (uploadedPreset !== "forever") params.set("uploaded_preset", uploadedPreset);
     if (camera !== "all") params.set("camera", camera);
+    if (media !== "all") params.set("media", media);
     if (projectFilter === "unassigned") params.set("unassigned", "true");
     else if (projectFilter !== "all") params.set("project_id", projectFilter);
     return params.toString();
-  }, [query, recordedPreset, uploadedPreset, camera, projectFilter]);
+  }, [query, recordedPreset, uploadedPreset, camera, media, projectFilter]);
 
   // Writes the ref and state together so async handlers always read the latest loaded results.
   const updateResults = useCallback((next) => {
@@ -1949,6 +2053,14 @@ function App() {
                 }, CAMERA_OPTIONS.map((o) => React.createElement("option", { key: o.value, value: o.value }, o.label)))
               ),
               React.createElement("div", { className: "field" },
+                React.createElement("label", { htmlFor: "vrbe-media" }, "Media"),
+                React.createElement("select", {
+                  id: "vrbe-media",
+                  value: media,
+                  onChange: (e) => setMedia(e.target.value),
+                }, MEDIA_OPTIONS.map((o) => React.createElement("option", { key: o.value, value: o.value }, o.label)))
+              ),
+              React.createElement("div", { className: "field" },
                 React.createElement("label", { htmlFor: "vrbe-project" }, "Project"),
                 React.createElement("select", {
                   id: "vrbe-project",
@@ -1972,6 +2084,7 @@ function App() {
                   setQuery("");
                   setRecordedPreset("forever");
                   setCamera("all");
+                  setMedia("all");
                   setProjectFilter("all");
                   setUploadedPreset("forever");
                 },

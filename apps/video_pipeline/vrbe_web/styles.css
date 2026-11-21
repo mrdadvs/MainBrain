@@ -434,6 +434,7 @@ button:disabled {
 
 .thumb-img,
 .inline-player,
+.inline-image,
 .thumb-placeholder {
   width: 100%;
   aspect-ratio: 16 / 9;
@@ -450,6 +451,37 @@ button:disabled {
 
 .inline-player {
   background: #000;
+}
+
+.inline-image {
+  object-fit: contain;
+  background: #000;
+  cursor: zoom-out;
+}
+
+.media-badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid #3f6b4f;
+  color: #a8e6bf;
+  margin-bottom: 4px;
+}
+
+.photo-duration {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #c5d1e6;
+  margin: 2px 0 4px;
+}
+
+.photo-duration input {
+  width: 72px;
+  padding: 2px 6px;
 }
 
 .card-body {
