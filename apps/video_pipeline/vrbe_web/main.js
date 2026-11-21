@@ -95,12 +95,19 @@ function VideoCard({
 
   useEffect(() => { setRemoveStep(null); }, [destSceneId]);
 
+  const isImage = item.media_type === "image";
+  useEffect(() => {
+    if (!isActive || !isImage) return undefined;
+    const handleKey = (e) => { if (e.key === "Escape") onDeactivate(); };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [isActive, isImage, onDeactivate]);
+
   const clipLabel = `${fmtSeconds(item.clip_start_s)} → ${fmtSeconds(item.clip_end_s)}`;
 
   // Clicks on the card select it (Ctrl/Shift modify the selection); only a plain thumbnail click starts playback.
   const handleCardClick = (e) => onSelect(item.video_id, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey });
   const handleCardMouseDown = (e) => { if (e.shiftKey) e.preventDefault(); };
-  const isImage = item.media_type === "image";
   const canPreview = isImage ? Boolean(item.original_url) : Boolean(item.proxy_ready);
   const handleThumbClick = (e) => {
     if (!canPreview || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -131,6 +138,27 @@ function VideoCard({
     onQuickRemove(removeClip.id, item.video_id);
   };
   const useLabel = (m) => `${fmtTimecode(m.start_seconds)} → ${fmtTimecode(m.end_seconds)}`;
+
+  // The enlarged photo is portaled to <body> so it is not clipped by the card and covers the whole viewport.
+  const photoViewer = isActive && isImage && item.original_url
+    ? ReactDOM.createPortal(
+        React.createElement("div", {
+            className: "photo-lightbox",
+            role: "dialog",
+            "aria-label": item.filename,
+            title: "Click to close",
+            onClick: (e) => { e.stopPropagation(); onDeactivate(); },
+            onMouseDown: stopEvent,
+          },
+          React.createElement("img", {
+            className: "photo-lightbox-img",
+            src: item.original_url,
+            alt: item.filename,
+          })
+        ),
+        document.body
+      )
+    : null;
 
   const actionBar = React.createElement("div", {
       className: "card-actions",
@@ -198,16 +226,7 @@ function VideoCard({
           "aria-label": `Select ${item.filename}`,
         })
       ),
-      isActive && isImage && item.original_url
-        ? React.createElement("img", {
-            className: "inline-image",
-            src: item.original_url,
-            alt: item.filename,
-            loading: "lazy",
-            title: "Click to close photo",
-            onClick: (e) => { e.stopPropagation(); onDeactivate(); },
-          })
-        : isActive && item.proxy_ready
+      isActive && !isImage && item.proxy_ready
         ? React.createElement("video", {
             className: "inline-player",
             ref: videoRef,
@@ -229,6 +248,7 @@ function VideoCard({
               ? React.createElement("img", { className: "thumb-img", src: item.thumbnail_url, alt: item.filename, loading: "lazy" })
               : React.createElement("div", { className: "thumb-placeholder" }, "No thumbnail")
           ),
+      photoViewer,
       React.createElement("div", { className: "card-body" },
         actionBar,
         isImage && React.createElement("span", { className: "media-badge", title: "Still photo" }, "Photo"),
