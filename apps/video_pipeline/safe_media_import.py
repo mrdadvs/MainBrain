@@ -32,9 +32,6 @@ from removable_media_discovery import (
 # NAS base path for imported originals
 NAS_BASE = Path("/mnt/nas/media/raw_media")
 
-# Supported video extensions (must match removable_media_discovery.VIDEO_EXTS)
-VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".m4v"}
-
 # Manifest filename
 MANIFEST_FILENAME = "import-manifest.json"
 

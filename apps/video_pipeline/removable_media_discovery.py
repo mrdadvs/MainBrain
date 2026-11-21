@@ -16,9 +16,7 @@ from dataclasses import dataclass, asdict
 from typing import List, Dict, Optional
 from datetime import datetime
 
-
-# Supported video file extensions
-VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".m4v"}
+from media_types import SUPPORTED_EXTENSIONS, is_excluded_path
 
 # System directories that should be excluded from removable device scanning
 # Note: /run is intentionally excluded because /run/media/ is used for removable media
@@ -327,8 +325,10 @@ class RemovableMediaDiscovery:
                 try:
                     for filename in files:
                         ext = os.path.splitext(filename)[1].lower()
-                        if ext in VIDEO_EXTS:
+                        if ext in SUPPORTED_EXTENSIONS:
                             full_path = os.path.join(root, filename)
+                            if is_excluded_path(full_path):
+                                continue
                             try:
                                 size = os.path.getsize(full_path)
                                 video_files.append(

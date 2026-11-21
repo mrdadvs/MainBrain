@@ -1,5 +1,5 @@
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
-from sqlalchemy import BigInteger, String, Integer, Float, Boolean, ForeignKey, UniqueConstraint, Text, JSON
+from sqlalchemy import BigInteger, CheckConstraint, String, Integer, Float, Boolean, ForeignKey, UniqueConstraint, Text, JSON
 from sqlalchemy.dialects.postgresql import TIMESTAMP
 from datetime import datetime
 from typing import Optional
@@ -34,6 +34,13 @@ class Video(Base):
     project_id: Mapped[int | None] = mapped_column(
         ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True
     )
+
+    # Still images share this table: media_type 'video' (default) or 'image'.
+    media_type: Mapped[str] = mapped_column(String, nullable=False, default="video", server_default="video")
+    original_filename: Mapped[str | None] = mapped_column(String, nullable=True)
+    source_label: Mapped[str | None] = mapped_column(String, nullable=True)
+    capture_date: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
+    orientation: Mapped[int | None] = mapped_column(Integer, nullable=True)
     
     # Audio detection and transcription status
     has_audio_stream: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # None = not checked, True/False = result
@@ -49,6 +56,7 @@ class Video(Base):
 
     __table_args__ = (
         UniqueConstraint("sha256", name="uq_videos_sha256"),
+        CheckConstraint("media_type IN ('video', 'image')", name="ck_videos_media_type"),
     )
     
     def __init__(self, **kwargs):

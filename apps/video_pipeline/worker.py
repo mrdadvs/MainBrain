@@ -31,6 +31,7 @@ from db import SessionLocal
 from models import ProcessingJob, ProcessingJobItem, Video
 from job_tracking import verify_nas_mount
 from pipeline import process_one, generate_proxy_only
+from media_types import MEDIA_TYPE_IMAGE
 from pipeline_errors import failure_stage, format_failure
 
 # Configuration
@@ -355,8 +356,10 @@ def claim_next_pending_item(session, job_id: int) -> Optional[ProcessingJobItem]
         and existing_video.has_transcript
         and existing_video.has_scenes
         and existing_video.has_thumbs
-        and existing_video.proxy_ready
-        and existing_video.proxy_path
+        and (
+            existing_video.media_type == MEDIA_TYPE_IMAGE
+            or (existing_video.proxy_ready and existing_video.proxy_path)
+        )
     ):
         item.video_id = existing_video.id
         item.status = 'completed'
@@ -491,7 +494,7 @@ def process_job_items(job_id: int, max_items: Optional[int] = None) -> tuple[int
 
                 if existing_video and existing_video.has_transcript and existing_video.has_scenes and existing_video.has_thumbs:
                     try:
-                        if not existing_video.proxy_ready or not existing_video.proxy_path:
+                        if existing_video.media_type != MEDIA_TYPE_IMAGE and (not existing_video.proxy_ready or not existing_video.proxy_path):
                             generate_proxy_only(existing_video)
                         item.video_id = existing_video.id
                         item.status = 'completed'

@@ -19,6 +19,8 @@ from util_ffmpeg import (
 from transcribe import transcribe_words
 from pipeline_errors import run_stage
 from scenes import detect_scene_cuts, build_scenes
+from image_media import process_image
+from media_types import MEDIA_TYPE_IMAGE, media_type_for_path
 from derived_media import (
     validate_local_media_mount,
     local_thumbnail_path,
@@ -61,11 +63,14 @@ WHISPER_MODEL = os.getenv("MB_WHISPER_MODEL", "small")
 SCENE_THRESHOLD = float(os.getenv("MB_SCENE_THRESHOLD", "0.35"))
 LOCAL_STAGING_BUFFER_BYTES = 1 * 1024 * 1024 * 1024
 
-VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".m4v"}
 logger = logging.getLogger(__name__)
 
 def is_video(path: str) -> bool:
-    return os.path.splitext(path)[1].lower() in VIDEO_EXTS
+    return media_type_for_path(path) == "video"
+
+
+def is_importable_media(path: str) -> bool:
+    return media_type_for_path(path) is not None
 
 
 def proxy_path_for_video(video_id: int) -> str:
@@ -275,6 +280,12 @@ def generate_proxy_only(video: Video):
 
 
 def process_one(path: str, move_to: str | None = None):
+    if media_type_for_path(path) == MEDIA_TYPE_IMAGE:
+        video = run_stage("image", process_image, path)
+        if move_to:
+            logger.warning("move_to is ignored to preserve original camera media: %s", path)
+        return video
+
     staging_dir = tempfile.mkdtemp(prefix="video-stage-", dir=WORK)
     staged_source = None
     try:
@@ -297,7 +308,7 @@ def scan_root(root: str, move_to: str | None = None):
     for dirpath, _dirs, filenames in os.walk(root):
         for fn in filenames:
             p = os.path.join(dirpath, fn)
-            if is_video(p):
+            if is_importable_media(p):
                 paths.append(p)
     paths.sort()
     for p in paths:
@@ -308,5 +319,5 @@ def run_files(paths: list[str], move_to: str | None = None):
         if os.path.isdir(p):
             scan_root(p, move_to=move_to)
         else:
-            if is_video(p):
+            if is_importable_media(p):
                 process_one(p, move_to=move_to)
