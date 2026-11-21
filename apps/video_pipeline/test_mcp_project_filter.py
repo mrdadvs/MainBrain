@@ -97,6 +97,23 @@ def test_list_videos_unknown_and_ambiguous_project(conn):
     assert ambiguous.is_error
 
 
+def test_list_videos_handles_null_media_metadata(conn):
+    tag = _tag()
+    project_id = _make_project(conn, f"MCP Null Meta {tag}")
+    video_id = _make_video(conn)
+    api.assign_video_project(video_id, api.VideoProjectAssign(project_id=project_id))
+    conn.execute(
+        text("UPDATE videos SET duration_s = NULL, fps = NULL, width = NULL, height = NULL WHERE id = :id"),
+        {"id": video_id},
+    )
+
+    result = mcp_server.list_videos_impl(project_id=str(project_id))
+
+    assert not result.is_error
+    assert f"Video #{video_id}:" in _text(result)
+    assert "Duration: unknown (unknown @ unknown fps)" in _text(result)
+
+
 def test_video_details_show_project_from_projects_table(conn):
     tag = _tag()
     project_id = _make_project(conn, f"MCP Details {tag}")

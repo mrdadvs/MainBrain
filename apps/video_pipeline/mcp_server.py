@@ -433,7 +433,10 @@ def list_videos_impl(
         result_lines = [f"Videos ({len(videos)}):", "-" * 80]
         for v in videos:
             result_lines.append(f"Video #{v.id}: {Path(v.path).name}")
-            result_lines.append(f"  Duration: {v.duration_s:.2f}s ({v.width}x{v.height} @ {v.fps:.1f}fps)")
+            duration = f"{v.duration_s:.2f}s" if v.duration_s is not None else "unknown"
+            resolution = f"{v.width}x{v.height}" if v.width and v.height else "unknown"
+            fps = f"{v.fps:.1f}fps" if v.fps is not None else "unknown fps"
+            result_lines.append(f"  Duration: {duration} ({resolution} @ {fps})")
             audio_status = v.has_audio_stream if v.has_audio_stream is not None else '?'
             result_lines.append(
                 f"  Audio: {audio_status} | Transcript: {v.has_transcript} | "
