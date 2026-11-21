@@ -105,6 +105,15 @@ class SearchResultItem(BaseModel):
     project_id: Optional[int] = None
     assigned_project_title: Optional[str] = None
     camera_type: Optional[str] = None
+    processing_status: Literal["ready", "partial", "failed"] = "ready"
+
+
+def _processing_status(transcript_reason: Optional[str], thumbnail_path: Optional[str], proxy_ready: bool) -> str:
+    if transcript_reason == "extraction_failed":
+        return "failed"
+    if thumbnail_path and proxy_ready:
+        return "ready"
+    return "partial"
 
 
 class VideoProjectAssign(BaseModel):
@@ -384,10 +393,9 @@ def search_vrbe(
         "offset": (page - 1) * page_size,
     }
 
+    # Thumbnails, proxies and transcripts are not required for discovery;
+    # partially processed videos show a status instead of disappearing.
     where_clauses = [
-        "v.has_transcript = true",
-        "v.has_thumbs = true",
-        "v.thumbnail_path IS NOT NULL",
         "v.duration_s IS NOT NULL",
     ]
 
@@ -473,6 +481,8 @@ def search_vrbe(
             ) AS transcript_match,
         """
 
+    if query_terms:
+        where_clauses.append("v.has_transcript = true")
     where_sql = " AND ".join(where_clauses)
 
     search_sql = f"""
@@ -486,6 +496,7 @@ def search_vrbe(
             v.ingested_at,
             v.thumbnail_path,
             v.proxy_ready,
+            v.transcript_reason,
             v.project_id,
             p.title AS assigned_project_title,
             {CAMERA_KIND_SQL} AS camera_type,
@@ -539,6 +550,9 @@ def search_vrbe(
                 project_id=row["project_id"],
                 assigned_project_title=row["assigned_project_title"],
                 camera_type=row["camera_type"],
+                processing_status=_processing_status(
+                    row["transcript_reason"], row["thumbnail_path"], proxy_ready
+                ),
             )
         )
 

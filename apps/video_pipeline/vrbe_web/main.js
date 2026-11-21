@@ -222,7 +222,8 @@ function VideoCard({
         actionBar,
         React.createElement("div", { className: "filename", title: item.filename }, item.filename),
         React.createElement("div", { className: "meta" }, `Clip ${clipLabel} • Recorded ${fmtIsoShort(item.recorded_at)} • Uploaded ${fmtIsoShort(item.uploaded_at)}`),
-        !item.proxy_ready && React.createElement("div", { className: "meta warn" }, "Proxy pending"),
+        item.processing_status === "failed" && React.createElement("div", { className: "meta warn" }, "Processing failed"),
+        item.processing_status === "partial" && React.createElement("div", { className: "meta warn" }, item.proxy_ready ? "Partially processed" : "Proxy pending"),
         React.createElement("div", { className: "snippet" }, item.transcript_match || "No transcript available.")
       )
     )

@@ -143,13 +143,12 @@ Drag-and-drop ordering (HTML5 drag events, no extra library):
 - The UI updates immediately. On a failed save, the previous order is restored and an error is shown. Overlapping reorders are blocked while one is saving.
 - Keyboard reordering is not implemented.
 
-Backend result filtering currently includes only ready items:
-- `has_transcript = true`
-- `has_thumbs = true`
-- `thumbnail_path IS NOT NULL`
-- `duration_s IS NOT NULL`
+Backend result filtering includes every ingested video with a known duration (all cameras):
+- `duration_s IS NOT NULL` is the only base requirement. Thumbnails, transcripts, scenes, and proxies are not required for discovery.
+- Each result carries `processing_status`: `ready` (thumbnail and proxy present), `partial` (missing a thumbnail or proxy), or `failed` (`transcript_reason = 'extraction_failed'`).
 
 If `query` is provided:
+- Only videos with `has_transcript = true` are searched (transcript-based matching is unchanged).
 - Search matches `transcript_words.word`
 - Clip window is derived from min/max matched word timestamps
 - Transcript snippet is nearest matching segment (with fallback)
@@ -180,7 +179,7 @@ A result can appear in search while playback is disabled if:
 - `proxy_ready` is false, or
 - proxy path exists in DB but file is not currently reachable on disk/NAS.
 
-UI shows this as **Proxy pending** and disables play for that card.
+For a partial result, the card shows **Partially processed** when the proxy is ready but the thumbnail is missing, and **Proxy pending** when the proxy is not ready. Failed results show **Processing failed**. Playback is disabled in each case, and a missing thumbnail shows the "No thumbnail" placeholder.
 
 ## Frontend notes
 
