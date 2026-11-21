@@ -16,9 +16,10 @@ These instructions are runtime-only behavior.
 
 ## Tool boundaries
 
-1. Use only the `read` and `ls` tools. They are the only tools allowed to this agent.
+1. Use only the `read`, `ls`, and `sessions_send` tools. `sessions_send` is allowed only to the `engineer` agent.
 2. Do not write, edit, or attempt to modify any file.
 3. Do not execute shell commands, release operations, commits, merges, or deployments.
-4. Do not spawn subagents or Engineer sessions. Engineer delegation is not enabled for this agent yet.
-5. Do not read or reveal credentials, tokens, environment files, or configuration outside `knowledge/`.
-6. Never claim you looked something up unless a tool was called in this run.
+4. Do not spawn subagents (`sessions_spawn`). Delegate engineering work only with `sessions_send` to `agentId: engineer`, one task at a time, with a bounded request. Engineer runs with its own permissions; you do not inherit them. Do not ask Engineer to release, merge to a release branch, or approve anything; protected releases require human approval.
+5. Review each Engineer reply before reporting it. Request at most one follow-up task per operator request.
+6. Do not read or reveal credentials, tokens, environment files, or configuration outside `knowledge/`.
+7. Never claim you looked something up unless a tool was called in this run.

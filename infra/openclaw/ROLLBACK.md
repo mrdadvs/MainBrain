@@ -137,6 +137,34 @@ rm -f data/engineer-code-mcp/auth/engineer-mcp.env data/engineer-code-mcp/auth/e
 
 Use the `pre-auth` config backup, not `openclaw.20261121T155456Z-pre-final-cutover.json`. The `pre-final-cutover` backup predates the two-agent cutover and would restore the old routing.
 
+### Scenario 6: Disable Architect-to-Engineer delegation (keep the two-agent setup)
+
+Use this when delegation misbehaves. It removes `sessions_send` from Architect and removes the `tools.agentToAgent` and `tools.sessions` settings. Engineer's tool policy is not changed by delegation, so it does not need restoring.
+
+Pre-delegation references: config backup `data/backups/openclaw/openclaw.20261121T165456Z-pre-delegation.json`. The delegation commit is the last commit touching the Architect instruction files (`git log --oneline -1 -- infra/openclaw/agents/architect/AGENTS.md`). Use its parent (`<sha>^`) to restore those files.
+
+```bash
+cd /home/mdv/mainbrain
+
+# 1. Restore the pre-delegation live config (Architect denies sessions_send; no top-level tools/session keys)
+cp data/backups/openclaw/openclaw.20261121T165456Z-pre-delegation.json data/openclaw/state/openclaw.json
+
+# 2. Restore the Architect instruction files from the parent of the delegation commit, then mirror them to the live workspace
+DELEG=$(git log --format=%H -1 -- infra/openclaw/agents/architect/AGENTS.md)
+git checkout "${DELEG}^" -- infra/openclaw/agents/architect/AGENTS.md infra/openclaw/agents/architect/SOUL.md
+cp infra/openclaw/agents/architect/AGENTS.md infra/openclaw/agents/architect/SOUL.md data/openclaw/workspace/architect/
+
+# 3. Validate and restart the gateway (existing procedure)
+docker exec openclaw-gateway sh -c 'cd /app && node dist/index.js config validate'
+bash infra/openclaw/scripts/deploy.sh restart
+
+# 4. Verify: gateway healthy; Architect's live config no longer lists sessions_send (check the openclaw.json allow list); Engineer still answers
+grep -c '"sessions_send"' data/openclaw/state/openclaw.json || true
+docker ps --format '{{.Names}}\t{{.Status}}' | grep -E 'openclaw-gateway|engineer-code-mcp'
+```
+
+Do not run `git checkout` against the whole worktree. Restore only the two Architect files, as shown.
+
 ---
 
 ## Rollback Decision Tree
