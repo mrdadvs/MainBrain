@@ -13,6 +13,9 @@ services:
     env_file:
       - path: .env.local
         required: false
+      # Engineer MCP bearer header value (ENGINEER_MCP_AUTHORIZATION), gitignored, mode 600
+      - path: ../../data/engineer-code-mcp/auth/engineer-mcp.env
+        required: false
     
     environment:
       HOME: /home/node
@@ -188,7 +191,7 @@ services:
     build:
       context: ../..
       dockerfile: infra/openclaw/Dockerfile.engineer_mcp
-    image: mainbrain-engineer-code-mcp:checkpoint2a
+    image: mainbrain-engineer-code-mcp:bearer-auth
     container_name: engineer-code-mcp
     restart: unless-stopped
     init: true
@@ -208,7 +211,14 @@ services:
       ENGINEER_RELEASE_EXECUTOR_SOCKET_PATH: "/srv/engineer/release-executor/release-executor.sock"
       ENGINEER_RELEASE_EXECUTOR_AUTH_TOKEN: "${ENGINEER_RELEASE_EXECUTOR_AUTH_TOKEN:-engineer-release-executor-dev-token}"
       ENGINEER_RELEASE_EXECUTOR_TIMEOUT_SECONDS: "120"
+      ENGINEER_CODE_MCP_AUTH_TOKEN_FILE: "/run/secrets/engineer-mcp.token"
     volumes:
+      - type: bind
+        source: /home/mdv/mainbrain/data/engineer-code-mcp/auth/engineer-mcp.token
+        target: /run/secrets/engineer-mcp.token
+        bind:
+          propagation: rprivate
+        read_only: true
       - type: bind
         source: /home/mdv/mainbrain/repos
         target: /srv/repos
