@@ -24,7 +24,7 @@ class _FakeSession:
         return _FakeResult(self._rows)
 
 
-def _run_search(monkeypatch, rows, query=None):
+def _run_search(monkeypatch, rows, query=None, media="all"):
     captured: list[str] = []
 
     @contextmanager
@@ -45,6 +45,7 @@ def _run_search(monkeypatch, rows, query=None):
         recorded_preset="forever",
         uploaded_preset="forever",
         camera="all",
+        media=media,
     )
     return result, captured[0]
 
@@ -55,6 +56,7 @@ def test_search_vrbe_uses_db_metadata_without_filesystem_checks(monkeypatch):
             "video_id": 11,
             "video_path": "/mnt/nas/media/raw_media/a/GX011241.MP4",
             "sha256": "abc123",
+            "media_type": "video",
             "duration_s": 12.5,
             "created_time": None,
             "ingested_at": None,
@@ -88,6 +90,7 @@ def test_browse_search_does_not_require_transcript_thumbnail_or_proxy(monkeypatc
             "video_id": 304,
             "video_path": "/mnt/nas/media/raw_media/a/GX011382.MP4",
             "sha256": "def456",
+            "media_type": "video",
             "duration_s": 121.5,
             "created_time": None,
             "ingested_at": None,
@@ -127,3 +130,27 @@ def test_processing_status_distinguishes_failed_partial_and_ready():
     assert api._processing_status("transcribed", "/x/poster.jpg", False) == "partial"
     assert api._processing_status("transcribed", None, True) == "partial"
     assert api._processing_status("no_audio_stream", "/x/poster.jpg", True) == "ready"
+
+
+def test_photos_are_admitted_without_duration_and_filtered_by_media_type(monkeypatch):
+    _result, sql = _run_search(monkeypatch, [], media="image")
+
+    assert "(v.duration_s IS NOT NULL OR v.media_type = 'image')" in sql
+    assert "v.media_type = :media_type" in sql
+
+
+def test_all_media_adds_no_media_type_restriction(monkeypatch):
+    _result, sql = _run_search(monkeypatch, [], media="all")
+
+    assert "v.media_type = :media_type" not in sql
+
+
+def test_transcript_query_excludes_photos(monkeypatch):
+    _result, sql = _run_search(monkeypatch, [], query="cat")
+
+    assert "v.media_type = 'video'" in sql
+
+
+def test_processing_status_for_photos_depends_only_on_thumbnail():
+    assert api._processing_status("not_applicable", "/x/poster.jpg", False, "image") == "ready"
+    assert api._processing_status("not_applicable", None, False, "image") == "partial"

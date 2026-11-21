@@ -189,7 +189,7 @@ class TestRemovableMediaDiscovery(unittest.TestCase):
         self.assertIsNone(result)
 
     def test_scan_device_with_videos(self):
-        """Test successful scanning of device with video files."""
+        """Test successful scanning of device with video and still image files."""
         mock_walk = [
             ("/media/camera", ["DCIM"], []),
             ("/media/camera/DCIM", [], ["video1.mp4", "video2.mov", "photo.jpg"]),
@@ -199,7 +199,7 @@ class TestRemovableMediaDiscovery(unittest.TestCase):
             with patch("os.walk", return_value=mock_walk):
                 with patch("os.path.getsize") as mock_size:
                     # Return different sizes for each file
-                    mock_size.side_effect = [1024 * 1024 * 100, 1024 * 1024 * 150]
+                    mock_size.side_effect = [1024 * 1024 * 100, 1024 * 1024 * 150, 1024 * 1024 * 5]
                     result = self.discovery._scan_device(
                         device_name="sdb1",
                         mount_point="/media/camera",
@@ -212,9 +212,9 @@ class TestRemovableMediaDiscovery(unittest.TestCase):
         self.assertEqual(result.mount_point, "/media/camera")
         self.assertEqual(result.volume_label, "CAMERA")
         self.assertEqual(result.filesystem_type, "exfat")
-        self.assertEqual(result.total_video_files, 2)
-        self.assertEqual(result.total_video_bytes, 1024 * 1024 * 250)
-        self.assertEqual(len(result.video_files), 2)
+        self.assertEqual(result.total_video_files, 3)
+        self.assertEqual(result.total_video_bytes, 1024 * 1024 * 255)
+        self.assertEqual(len(result.video_files), 3)
 
     def test_video_file_dataclass(self):
         """Test VideoFile dataclass."""

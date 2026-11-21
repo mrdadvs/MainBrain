@@ -60,7 +60,7 @@ def _search(**overrides):
     kwargs = dict(
         query=None, recorded_from=None, recorded_to=None,
         uploaded_from=None, uploaded_to=None, page=1, page_size=96, project_id=None,
-        unassigned=False, recorded_preset="forever", uploaded_preset="forever", camera="all",
+        unassigned=False, recorded_preset="forever", uploaded_preset="forever", camera="all", media="all",
     )
     kwargs.update(overrides)
     return api.search_vrbe(**kwargs)
@@ -503,3 +503,63 @@ def test_bulk_scene_add_validates_scene_and_selection(conn):
     with pytest.raises(HTTPException) as missing_scene:
         api.bulk_attach_full_videos(999_999_999, api.VideoIdsBody(video_ids=[video_id]))
     assert missing_scene.value.status_code == 404
+
+
+def _make_image(conn) -> int:
+    video_id = _make_video(conn)
+    conn.execute(text("""
+        UPDATE videos
+        SET media_type = 'image', duration_s = NULL, has_audio_stream = false,
+            transcript_reason = 'not_applicable', has_scenes = true, proxy_ready = false
+        WHERE id = :id
+    """), {"id": video_id})
+    return video_id
+
+
+def test_image_clip_is_whole_photo_with_default_five_second_duration(conn):
+    photo = _make_image(conn)
+    scene_id = _make_scene(_make_project(conn, "Photo scene"), "Scene")
+
+    # Requested start/end are ignored for photos: the clip is the whole image.
+    clip = api.attach_clip(scene_id, api.ClipAttach(video_id=photo, start_s=3.0, end_s=0.0))
+
+    assert clip["media_type"] == "image"
+    assert (clip["start_seconds"], clip["end_seconds"]) == (0.0, 5.0)
+    row = conn.execute(text("SELECT start_s, end_s FROM scene_clips WHERE id = :id"), {"id": clip["id"]}).one()
+    assert (row[0], row[1]) == (0, 5.0)
+
+
+def test_bulk_add_reports_photo_already_in_scene_as_duplicate(conn):
+    photo = _make_image(conn)
+    scene_id = _make_scene(_make_project(conn, "Photo scene"), "Scene")
+
+    first = api.bulk_attach_full_videos(scene_id, api.VideoIdsBody(video_ids=[photo]))
+    second = api.bulk_attach_full_videos(scene_id, api.VideoIdsBody(video_ids=[photo]))
+
+    assert [a["video_id"] for a in first["added"]] == [photo]
+    assert second["added"] == []
+    assert second["already_present"] == [photo]
+    count = conn.execute(text("SELECT count(*) FROM scene_clips WHERE scene_id = :s"), {"s": scene_id}).scalar()
+    assert count == 1
+
+
+def test_image_duration_edit_changes_only_photo_clips_and_rejects_bad_values(conn):
+    photo = _make_image(conn)
+    video_id = _make_video(conn)
+    scene_id = _make_scene(_make_project(conn, "Photo scene"), "Scene")
+    photo_clip = api.attach_clip(scene_id, api.ClipAttach(video_id=photo, start_s=0.0, end_s=0.0))["id"]
+    video_clip = _attach_clip(scene_id, video_id, 1.0)
+
+    updated = api.update_image_clip_duration(photo_clip, api.ClipDurationUpdate(duration_s=12.5))
+    assert (updated["start_seconds"], updated["end_seconds"]) == (0.0, 12.5)
+
+    with pytest.raises(HTTPException) as video_edit:
+        api.update_image_clip_duration(video_clip, api.ClipDurationUpdate(duration_s=3.0))
+    assert video_edit.value.status_code == 400
+
+    with pytest.raises(HTTPException) as too_long:
+        api.update_image_clip_duration(photo_clip, api.ClipDurationUpdate(duration_s=3601.0))
+    assert too_long.value.status_code == 400
+
+    stored = conn.execute(text("SELECT end_s FROM scene_clips WHERE id = :id"), {"id": photo_clip}).scalar()
+    assert stored == 12.5
