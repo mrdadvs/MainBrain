@@ -59,3 +59,34 @@ def frame_jpg(video_path: str, out_jpg: str, t_s: float):
         "ffmpeg", "-y", "-ss", str(t_s), "-i", video_path,
         "-frames:v", "1", "-q:v", "2", out_jpg
     ])
+
+
+def build_lightweight_proxy(video_path: str, out_mp4: str):
+    """
+    Build a 360p H.264 proxy optimized for responsive browser playback.
+    """
+    os.makedirs(os.path.dirname(out_mp4), exist_ok=True)
+    run([
+        "ffmpeg", "-y", "-i", video_path,
+        "-map", "0:v:0",
+        "-map", "0:a:0?",
+        "-vf", "scale=trunc(iw*min(1\\,360/ih)/2)*2:trunc(ih*min(1\\,360/ih)/2)*2",
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-profile:v", "main",
+        "-pix_fmt", "yuv420p",
+        "-b:v", "600k",
+        "-maxrate", "750k",
+        "-bufsize", "1200k",
+        "-g", "30",
+        "-keyint_min", "30",
+        "-sc_threshold", "0",
+        "-force_key_frames", "expr:gte(t,n_forced*1)",
+        "-c:a", "aac",
+        "-b:a", "80k",
+        "-ac", "2",
+        "-ar", "48000",
+        "-movflags", "+faststart",
+        "-f", "mp4",
+        out_mp4,
+    ])
