@@ -59,6 +59,7 @@ This service provides the Engineer agent's initial safe repository tools:
 - `execute_release` includes trusted `service_access` output with host URL/port and container port (`127.0.0.1:18765` vs `8080`)
 - `execute_release` can push only to trusted policy-approved sandbox remotes/branches through the host release executor
 - No NAS, PostgreSQL, Docker socket, or production secret mounts required
+- Optional bearer authentication on `/mcp`: set `ENGINEER_CODE_MCP_AUTH_TOKEN_FILE` to a protected file containing the token. Unset means no authentication (the default). A set path that is missing or empty fails at startup. `/health` stays unauthenticated. Token files must never be committed, and the token must not be exposed to agent tools.
 
 ## Container runtime
 
