@@ -22,6 +22,7 @@ from pydantic import BaseModel
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, Session
 from derived_media import NAS_THUMBS_ROOT, LOCAL_THUMBS_ROOT
+from media_types import IMAGE_DEFAULT_DURATION_S, MAX_IMAGE_DURATION_S, MEDIA_TYPE_IMAGE, MEDIA_TYPE_VIDEO
 
 load_dotenv()
 
@@ -93,7 +94,7 @@ class SearchResultItem(BaseModel):
     video_id: int
     filename: str
     video_path: str
-    duration_s: float
+    duration_s: Optional[float]
     recorded_at: Optional[str]
     uploaded_at: Optional[str]
     clip_start_s: float
@@ -102,15 +103,29 @@ class SearchResultItem(BaseModel):
     thumbnail_url: Optional[str]
     proxy_url: Optional[str]
     proxy_ready: bool
+    media_type: Literal["video", "image"] = "video"
+    original_url: Optional[str] = None
     project_id: Optional[int] = None
     assigned_project_title: Optional[str] = None
     camera_type: Optional[str] = None
     processing_status: Literal["ready", "partial", "failed"] = "ready"
 
 
-def _processing_status(transcript_reason: Optional[str], thumbnail_path: Optional[str], proxy_ready: bool) -> str:
+class ClipDurationUpdate(BaseModel):
+    duration_s: float
+
+
+def _processing_status(
+    transcript_reason: Optional[str],
+    thumbnail_path: Optional[str],
+    proxy_ready: bool,
+    media_type: str = MEDIA_TYPE_VIDEO,
+) -> str:
     if transcript_reason == "extraction_failed":
         return "failed"
+    if media_type == MEDIA_TYPE_IMAGE:
+        # Photos have no proxy or transcript; a thumbnail is their only derived output.
+        return "ready" if thumbnail_path else "partial"
     if thumbnail_path and proxy_ready:
         return "ready"
     return "partial"
@@ -163,6 +178,15 @@ def _is_full_clip(start_s, end_s, duration_s) -> bool:
     return abs(float(start_s)) < FULL_CLIP_TOLERANCE_S and abs(float(end_s) - float(duration_s)) < FULL_CLIP_TOLERANCE_S
 
 
+def _image_clip_end(end_s: float | None) -> float:
+    """Timeline duration for a still image clip. Non-positive means 'use the default'."""
+    if end_s is None or end_s <= 0:
+        return IMAGE_DEFAULT_DURATION_S
+    if end_s > MAX_IMAGE_DURATION_S:
+        raise HTTPException(status_code=400, detail=f"Image duration must be at most {MAX_IMAGE_DURATION_S:g} seconds")
+    return float(end_s)
+
+
 def _iso_date(value: datetime | None) -> str | None:
     if value is None:
         return None
@@ -198,7 +222,9 @@ def load_project(project_id: int, db: Session) -> dict | None:
             sc.note         AS clip_note,
 
             v.path          AS video_path,
-            v.sha256
+            v.sha256,
+            v.media_type,
+            v.thumbnail_path
         FROM projects p
         LEFT JOIN project_scenes ps ON ps.project_id = p.id
         LEFT JOIN scene_clips sc    ON sc.scene_id = ps.id
@@ -239,15 +265,23 @@ def load_project(project_id: int, db: Session) -> dict | None:
             }
 
         if row["clip_id"] is not None:
+            is_image = row["media_type"] == MEDIA_TYPE_IMAGE
+            if is_image:
+                thumbnail_url = (
+                    f"/api/vrbe/videos/{row['video_id']}/thumbnail" if row["thumbnail_path"] else None
+                )
+            else:
+                thumbnail_url = _thumb_url(row["sha256"], row["start_s"])
             scenes[sid]["clips"].append({
                 "id":            row["clip_id"],
                 "video_id":      row["video_id"],
+                "media_type":    row["media_type"],
                 "start_seconds": row["start_s"],
                 "end_seconds":   row["end_s"],
                 "clip_type":     row["clip_type"],
                 "sort_order":    row["clip_order"],
                 "note":          row["clip_note"] or "",
-                "thumbnail_url": _thumb_url(row["sha256"], row["start_s"]),
+                "thumbnail_url": thumbnail_url,
                 "video_path":    row["video_path"],
             })
 
@@ -344,8 +378,29 @@ def get_video_proxy(video_id: int):
     )
 
 
+IMAGE_MIME_BY_SUFFIX = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
+
+
+@app.get("/api/vrbe/videos/{video_id}/original")
+def get_image_original(video_id: int):
+    """Serve the full-resolution photo from NAS. Only for media_type='image' rows."""
+    with get_db() as db:
+        row = db.execute(
+            text("SELECT path, media_type FROM videos WHERE id = :id"),
+            {"id": video_id},
+        ).mappings().first()
+    if row is None or row["media_type"] != MEDIA_TYPE_IMAGE:
+        raise HTTPException(status_code=404, detail="Image not found")
+    source = Path(row["path"])
+    mime = IMAGE_MIME_BY_SUFFIX.get(source.suffix.lower())
+    if mime is None or not source.is_file():
+        raise HTTPException(status_code=404, detail="Image not found")
+    return FileResponse(source, media_type=mime, headers=DERIVED_CACHE_HEADERS)
+
+
 DatePreset = Literal["last_week", "last_month", "six_months", "last_year", "forever"]
 CameraFilter = Literal["all", "drone", "gopro", "sony", "other"]
+MediaFilter = Literal["all", "video", "image"]
 
 # Window per preset. Used for both recording date (videos.created_time) and
 # upload/import date (videos.ingested_at).
@@ -362,7 +417,7 @@ _BASENAME_SQL = "regexp_replace(v.path, '^.*/', '')"
 CAMERA_KIND_SQL = f"""CASE
     WHEN {_BASENAME_SQL} ~* '^DJI' THEN 'drone'
     WHEN {_BASENAME_SQL} ~* '^G[XHP][0-9]' OR v.path LIKE '%/100GOPRO/%' THEN 'gopro'
-    WHEN v.path LIKE '%/M4ROOT/%' OR {_BASENAME_SQL} ~* '^C[0-9]{{4}}\\.MP4$' THEN 'sony'
+    WHEN v.path LIKE '%/M4ROOT/%' OR {_BASENAME_SQL} ~* '^C[0-9]{{4}}\\.MP4$' OR {_BASENAME_SQL} ~* '^DSC[0-9]' THEN 'sony'
     ELSE 'other'
 END"""
 
@@ -381,6 +436,7 @@ def search_vrbe(
     recorded_preset: DatePreset = Query(default="forever"),
     uploaded_preset: DatePreset = Query(default="forever"),
     camera: CameraFilter = Query(default="all"),
+    media: MediaFilter = Query(default="all"),
 ):
     if unassigned and project_id is not None:
         raise HTTPException(status_code=400, detail="project_id and unassigned are mutually exclusive")
@@ -395,9 +451,13 @@ def search_vrbe(
 
     # Thumbnails, proxies and transcripts are not required for discovery;
     # partially processed videos show a status instead of disappearing.
+    # Photos have no duration, so they are admitted by media_type instead.
     where_clauses = [
-        "v.duration_s IS NOT NULL",
+        "(v.duration_s IS NOT NULL OR v.media_type = 'image')",
     ]
+    if media != "all":
+        where_clauses.append("v.media_type = :media_type")
+        params["media_type"] = media
 
     if recorded_from is not None:
         where_clauses.append("v.created_time::date >= :recorded_from")
@@ -445,6 +505,8 @@ def search_vrbe(
 
     if query_terms:
         params["query_terms"] = query_terms
+        # Photos have no transcript, so they never match a spoken-word query.
+        where_clauses.append("v.media_type = 'video'")
         hits_cte = """
             WITH word_hits AS (
                 SELECT
@@ -491,6 +553,7 @@ def search_vrbe(
             v.id AS video_id,
             v.path AS video_path,
             v.sha256,
+            v.media_type,
             v.duration_s,
             v.created_time,
             v.ingested_at,
@@ -519,12 +582,14 @@ def search_vrbe(
 
     items: list[SearchResultItem] = []
     for row in rows:
+        is_image = row["media_type"] == MEDIA_TYPE_IMAGE
         clip_start = float(row["clip_start_s"] if row["clip_start_s"] is not None else 0.0)
-        clip_end = float(
-            row["clip_end_s"]
-            if row["clip_end_s"] is not None
-            else min(float(row["duration_s"]), clip_start + 12.0)
-        )
+        if row["clip_end_s"] is not None:
+            clip_end = float(row["clip_end_s"])
+        elif is_image:
+            clip_end = clip_start + IMAGE_DEFAULT_DURATION_S
+        else:
+            clip_end = min(float(row["duration_s"]), clip_start + 12.0)
         thumb_url = (
             f"/api/vrbe/videos/{row['video_id']}/thumbnail"
             if row["thumbnail_path"]
@@ -538,7 +603,7 @@ def search_vrbe(
                 video_id=int(row["video_id"]),
                 filename=source_path.name,
                 video_path=row["video_path"],
-                duration_s=float(row["duration_s"]),
+                duration_s=float(row["duration_s"]) if row["duration_s"] is not None else None,
                 recorded_at=_iso_date(row["created_time"]),
                 uploaded_at=_iso_date(row["ingested_at"]),
                 clip_start_s=clip_start,
@@ -547,11 +612,13 @@ def search_vrbe(
                 thumbnail_url=thumb_url,
                 proxy_url=proxy_url,
                 proxy_ready=proxy_ready,
+                media_type=row["media_type"],
+                original_url=f"/api/vrbe/videos/{row['video_id']}/original" if is_image else None,
                 project_id=row["project_id"],
                 assigned_project_title=row["assigned_project_title"],
                 camera_type=row["camera_type"],
                 processing_status=_processing_status(
-                    row["transcript_reason"], row["thumbnail_path"], proxy_ready
+                    row["transcript_reason"], row["thumbnail_path"], proxy_ready, row["media_type"]
                 ),
             )
         )
@@ -569,7 +636,7 @@ def search_vrbe(
 
 def _load_video_detail(video_id: int, db: Session) -> dict | None:
     row = db.execute(text("""
-        SELECT v.id, v.path, v.duration_s, v.created_time, v.ingested_at,
+        SELECT v.id, v.path, v.media_type, v.duration_s, v.created_time, v.ingested_at,
                v.review_status, v.thumbnail_path, v.proxy_ready,
                v.project_id, p.title AS assigned_project_title
         FROM videos v
@@ -580,16 +647,19 @@ def _load_video_detail(video_id: int, db: Session) -> dict | None:
         return None
 
     proxy_ready = bool(row["proxy_ready"])
+    is_image = row["media_type"] == MEDIA_TYPE_IMAGE
     return {
         "video_id":               row["id"],
         "filename":               Path(row["path"]).name,
         "video_path":             row["path"],
+        "media_type":             row["media_type"],
         "duration_s":             float(row["duration_s"]) if row["duration_s"] is not None else None,
         "recorded_at":            _iso_date(row["created_time"]),
         "uploaded_at":            _iso_date(row["ingested_at"]),
         "review_status":          row["review_status"],
         "thumbnail_url":          f"/api/vrbe/videos/{row['id']}/thumbnail" if row["thumbnail_path"] else None,
         "proxy_url":              f"/api/vrbe/videos/{row['id']}/proxy" if proxy_ready else None,
+        "original_url":           f"/api/vrbe/videos/{row['id']}/original" if is_image else None,
         "proxy_ready":            proxy_ready,
         "project_id":             row["project_id"],
         "assigned_project_title": row["assigned_project_title"],
@@ -933,9 +1003,15 @@ def attach_clip(scene_id: int, body: ClipAttach):
         exists = db.execute(text("SELECT 1 FROM project_scenes WHERE id = :id"), {"id": scene_id}).scalar()
         if not exists:
             raise HTTPException(status_code=404, detail="Scene not found")
-        video_exists = db.execute(text("SELECT 1 FROM videos WHERE id = :id"), {"id": body.video_id}).scalar()
-        if not video_exists:
+        video = db.execute(text(
+            "SELECT sha256, media_type, thumbnail_path FROM videos WHERE id = :id"
+        ), {"id": body.video_id}).mappings().first()
+        if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
+
+        is_image = video["media_type"] == MEDIA_TYPE_IMAGE
+        start_s = 0.0 if is_image else body.start_s
+        end_s = _image_clip_end(body.end_s) if is_image else body.end_s
 
         max_order = db.execute(text("""
             SELECT COALESCE(MAX(sort_order), -1) FROM scene_clips WHERE scene_id = :sid
@@ -948,25 +1024,60 @@ def attach_clip(scene_id: int, body: ClipAttach):
         """), {
             "scene_id":   scene_id,
             "video_id":   body.video_id,
-            "start_s":    body.start_s,
-            "end_s":      body.end_s,
+            "start_s":    start_s,
+            "end_s":      end_s,
             "clip_type":  body.clip_type,
             "sort_order": max_order + 1,
             "note":       body.note,
         }).mappings().one()
-
-        sha256 = db.execute(text("SELECT sha256 FROM videos WHERE id = :id"), {"id": body.video_id}).scalar()
         db.commit()
 
+    if is_image:
+        thumbnail_url = f"/api/vrbe/videos/{body.video_id}/thumbnail" if video["thumbnail_path"] else None
+    else:
+        thumbnail_url = _thumb_url(video["sha256"], start_s)
     return {
         "id":            row["id"],
         "video_id":      row["video_id"],
+        "media_type":    video["media_type"],
         "start_seconds": row["start_s"],
         "end_seconds":   row["end_s"],
         "clip_type":     row["clip_type"],
         "sort_order":    row["sort_order"],
         "note":          row["note"] or "",
-        "thumbnail_url": _thumb_url(sha256, body.start_s),
+        "thumbnail_url": thumbnail_url,
+    }
+
+
+@app.patch("/api/scene-clips/{clip_id}")
+def update_image_clip_duration(clip_id: int, body: ClipDurationUpdate):
+    """Change the timeline duration of a still-image clip. Video clips are not editable here."""
+    duration = _image_clip_end(body.duration_s)
+    with get_db() as db:
+        row = db.execute(text("""
+            SELECT sc.id, sc.video_id, sc.clip_type, sc.sort_order, sc.note, v.media_type
+            FROM scene_clips sc
+            JOIN videos v ON v.id = sc.video_id
+            WHERE sc.id = :id
+        """), {"id": clip_id}).mappings().first()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Clip not found")
+        if row["media_type"] != MEDIA_TYPE_IMAGE:
+            raise HTTPException(status_code=400, detail="Only still-image clips have an editable duration")
+        db.execute(text(
+            "UPDATE scene_clips SET start_s = 0, end_s = :end_s WHERE id = :id"
+        ), {"end_s": duration, "id": clip_id})
+        db.commit()
+
+    return {
+        "id":            row["id"],
+        "video_id":      row["video_id"],
+        "media_type":    MEDIA_TYPE_IMAGE,
+        "start_seconds": 0.0,
+        "end_seconds":   duration,
+        "clip_type":     row["clip_type"],
+        "sort_order":    row["sort_order"],
+        "note":          row["note"] or "",
     }
 
 
@@ -974,9 +1085,10 @@ def attach_clip(scene_id: int, body: ClipAttach):
 def bulk_attach_full_videos(scene_id: int, body: VideoIdsBody):
     """Append each video to a scene as a full-length B-roll clip, in one transaction.
 
-    Videos already present as a full-length clip in the scene are skipped. Videos that
-    are missing or have no valid duration are reported under `failed` without blocking
-    the rest. Project assignment is never changed.
+    Videos already present as a full-length clip in the scene are skipped. Still images
+    are added with the default image duration and are skipped if already in the scene.
+    Videos that are missing or have no valid duration are reported under `failed` without
+    blocking the rest. Project assignment is never changed.
     """
     video_ids = list(dict.fromkeys(body.video_ids))
     if not video_ids:
@@ -987,10 +1099,10 @@ def bulk_attach_full_videos(scene_id: int, body: VideoIdsBody):
         if not exists:
             raise HTTPException(status_code=404, detail="Scene not found")
 
-        durations = {
-            row["id"]: row["duration_s"]
+        videos = {
+            row["id"]: row
             for row in db.execute(
-                text("SELECT id, duration_s FROM videos WHERE id = ANY(:ids)"), {"ids": video_ids}
+                text("SELECT id, duration_s, media_type FROM videos WHERE id = ANY(:ids)"), {"ids": video_ids}
             ).mappings().all()
         }
         existing_full = {
@@ -998,15 +1110,25 @@ def bulk_attach_full_videos(scene_id: int, body: VideoIdsBody):
                 SELECT video_id, start_s, end_s FROM scene_clips
                 WHERE scene_id = :sid AND video_id = ANY(:ids)
             """), {"sid": scene_id, "ids": video_ids}).mappings().all()
-            if _is_full_clip(row["start_s"], row["end_s"], durations.get(row["video_id"]))
+            if (
+                videos.get(row["video_id"], {}).get("media_type") == MEDIA_TYPE_IMAGE
+                or _is_full_clip(row["start_s"], row["end_s"], videos.get(row["video_id"], {}).get("duration_s"))
+            )
         }
 
         already_present, failed, to_add = [], [], []
         for vid in video_ids:
-            if vid not in durations:
+            if vid not in videos:
                 failed.append({"video_id": vid, "reason": "Video not found"})
                 continue
-            duration = durations[vid]
+            video = videos[vid]
+            if video["media_type"] == MEDIA_TYPE_IMAGE:
+                if vid in existing_full:
+                    already_present.append(vid)
+                    continue
+                to_add.append((vid, IMAGE_DEFAULT_DURATION_S))
+                continue
+            duration = video["duration_s"]
             if duration is None or not (float(duration) > 0):
                 failed.append({"video_id": vid, "reason": "Video has no valid duration"})
                 continue
