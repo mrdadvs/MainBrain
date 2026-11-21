@@ -17,6 +17,7 @@ from util_ffmpeg import (
     build_lightweight_proxy,
 )
 from transcribe import transcribe_words
+from pipeline_errors import run_stage
 from scenes import detect_scene_cuts, build_scenes
 from derived_media import (
     validate_local_media_mount,
@@ -277,12 +278,12 @@ def process_one(path: str, move_to: str | None = None):
     staging_dir = tempfile.mkdtemp(prefix="video-stage-", dir=WORK)
     staged_source = None
     try:
-        staged_source = _stage_video_locally(path, staging_dir)
-        video = ingest_video(path, metadata_path=staged_source)
-        run_transcription(video, source_path=staged_source, staging_dir=staging_dir)
-        run_scenes(video, source_path=staged_source)
-        run_thumbs(video, source_path=staged_source)
-        run_proxy(video, source_path=staged_source)
+        staged_source = run_stage("staging", _stage_video_locally, path, staging_dir)
+        video = run_stage("ingest", ingest_video, path, metadata_path=staged_source)
+        run_stage("transcription", run_transcription, video, source_path=staged_source, staging_dir=staging_dir)
+        run_stage("scenes", run_scenes, video, source_path=staged_source)
+        run_stage("thumbs", run_thumbs, video, source_path=staged_source)
+        run_stage("proxy", run_proxy, video, source_path=staged_source)
     finally:
         shutil.rmtree(staging_dir, ignore_errors=True)
 

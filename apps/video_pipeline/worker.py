@@ -31,6 +31,7 @@ from db import SessionLocal
 from models import ProcessingJob, ProcessingJobItem, Video
 from job_tracking import verify_nas_mount
 from pipeline import process_one, generate_proxy_only
+from pipeline_errors import failure_stage, format_failure
 
 # Configuration
 WORKER_ID = os.getenv('WORKER_ID', str(uuid.uuid4()))
@@ -545,9 +546,11 @@ def process_job_items(job_id: int, max_items: Optional[int] = None) -> tuple[int
                     session.commit()
                     
                 except Exception as process_error:
-                    logger.error(f"Error processing item {item.id}: {process_error}")
+                    failure = format_failure(process_error)
+                    logger.error(f"Error processing item {item.id}: {failure}")
                     item.status = 'failed'
-                    item.error_message = str(process_error)[:500]
+                    item.current_stage = failure_stage(process_error)
+                    item.error_message = failure
                     item.finished_at = datetime.utcnow()
                     failed += 1
                     session.commit()

@@ -29,6 +29,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 from db import SessionLocal
 from models import ProcessingJob, ProcessingJobItem, Video
 from sqlalchemy import select, text
+from pipeline import process_one
+from pipeline_errors import PipelineStageError, format_failure, redact
 from worker import (
     claim_pending_job, process_job_items, finalize_job,
     WorkerLease, WORKER_ID, get_worker_status, _resolve_writable_work_dir,
@@ -703,6 +705,72 @@ class TestWorkDirResolution(unittest.TestCase):
             resolved = _resolve_writable_work_dir("/proc/mainbrain_work", str(fallback))
             self.assertEqual(resolved, fallback)
             self.assertTrue(fallback.exists())
+
+
+class TestFailureDiagnostics(unittest.TestCase):
+    """Stage-labelled failures recorded on the job item."""
+
+    def setUp(self):
+        self.session = SessionLocal()
+
+    def tearDown(self):
+        self.session.execute(text("DELETE FROM processing_job_items WHERE job_id IN (SELECT id FROM processing_jobs WHERE import_id LIKE 'test-diag-%')"))
+        self.session.execute(text("DELETE FROM processing_jobs WHERE import_id LIKE 'test-diag-%'"))
+        self.session.commit()
+        self.session.close()
+
+    def test_worker_records_failing_stage_and_redacted_message(self):
+        job = ProcessingJob(import_id="test-diag-stage", status="running", total_items=1)
+        self.session.add(job)
+        self.session.commit()
+        item = ProcessingJobItem(
+            job_id=job.id,
+            file_path="/mnt/nas/media/raw_media/test/diag.mp4",
+            status="pending",
+            attempt_count=0,
+        )
+        self.session.add(item)
+        self.session.commit()
+
+        failure = PipelineStageError("transcription", RuntimeError("model load failed token=abc123"))
+        with patch('worker.process_one', side_effect=failure):
+            with patch('worker.verify_nas_mount', return_value=True):
+                with patch('pathlib.Path.exists', return_value=True):
+                    process_job_items(job.id)
+
+        self.session.expire_all()
+        updated = self.session.get(ProcessingJobItem, item.id)
+        self.assertEqual(updated.status, 'failed')
+        self.assertEqual(updated.current_stage, 'transcription')
+        self.assertTrue(updated.error_message.startswith("stage=transcription at="))
+        self.assertIn("RuntimeError: model load failed token=***", updated.error_message)
+        self.assertNotIn("abc123", updated.error_message)
+
+    def test_process_one_labels_stage_and_stops_before_later_stages(self):
+        with patch('pipeline._stage_video_locally', return_value='/tmp/staged.mp4'), \
+             patch('pipeline.ingest_video', return_value=MagicMock()), \
+             patch('pipeline.run_transcription', side_effect=RuntimeError('ffmpeg exited 1')), \
+             patch('pipeline.run_scenes') as run_scenes:
+            with self.assertRaises(PipelineStageError) as ctx:
+                process_one('/mnt/nas/media/raw_media/test/diag.mp4')
+
+        self.assertEqual(ctx.exception.stage, 'transcription')
+        self.assertIsInstance(ctx.exception.cause, RuntimeError)
+        run_scenes.assert_not_called()
+
+    def test_format_failure_caps_length_and_keeps_prefix(self):
+        message = format_failure(PipelineStageError("proxy", ValueError("x" * 1000)))
+
+        self.assertLessEqual(len(message), 500)
+        self.assertTrue(message.startswith("stage=proxy at="))
+        self.assertTrue(message.endswith("..."))
+
+    def test_redact_removes_db_password_and_url_credentials(self):
+        db_url = "postgresql://mb:supersecret@localhost/db"
+        redacted = redact(f"connect {db_url} failed", db_url=db_url)
+
+        self.assertNotIn("supersecret", redacted)
+        self.assertIn("postgresql://mb:***@localhost/db", redacted)
 
 
 if __name__ == '__main__':
