@@ -109,6 +109,34 @@ bash scripts/health-check.sh
 bash scripts/restore-state.sh <path-to-safety-backup>
 ```
 
+### Scenario 5: Undo Engineer MCP bearer auth (keep the two-agent setup)
+
+Use this only when Engineer MCP auth breaks Engineer. It removes auth and keeps the two-agent cutover.
+
+Pre-auth references: commit `edcba38^`, config backup `data/backups/openclaw/openclaw.20261121T163932Z-pre-auth.json`, and image `mainbrain-engineer-code-mcp:pre-auth` (same image ID as `checkpoint2a`).
+
+```bash
+cd /home/mdv/mainbrain
+
+# 1. Revert the compose wiring (sidecar token mount, auth image, gateway env_file)
+git revert --no-edit edcba38
+
+# 2. Recreate the sidecar without auth first; the gateway still sends a header, which the unauthenticated sidecar ignores
+docker compose -f infra/openclaw/docker-compose.yml up -d --no-deps --force-recreate engineer-code-mcp
+
+# 3. Restore the pre-auth live config (no Authorization header), then recreate the gateway
+cp data/backups/openclaw/openclaw.20261121T163932Z-pre-auth.json data/openclaw/state/openclaw.json
+docker compose -f infra/openclaw/docker-compose.yml up -d --no-deps --force-recreate openclaw-gateway
+
+# 4. Verify: sidecar /health 200, gateway healthy, Engineer tools list 15 tools
+docker ps --format '{{.Names}}\t{{.Status}}' | grep -E 'openclaw-gateway|engineer-code-mcp'
+
+# 5. Remove the bearer material only after both containers are healthy
+rm -f data/engineer-code-mcp/auth/engineer-mcp.env data/engineer-code-mcp/auth/engineer-mcp.token
+```
+
+Use the `pre-auth` config backup, not `openclaw.20261121T155456Z-pre-final-cutover.json`. The `pre-final-cutover` backup predates the two-agent cutover and would restore the old routing.
+
 ---
 
 ## Rollback Decision Tree
