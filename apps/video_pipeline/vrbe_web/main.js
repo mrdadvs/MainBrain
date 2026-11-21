@@ -245,7 +245,7 @@ function VideoCard({
               title: canPreview ? (isImage ? "Show full photo" : "Play clip inline") : (isImage ? "Thumbnail pending" : "Proxy pending"),
             },
             item.thumbnail_url
-              ? React.createElement("img", { className: "thumb-img", src: item.thumbnail_url, alt: item.filename, loading: "lazy" })
+              ? React.createElement("img", { className: isImage ? "thumb-img thumb-photo" : "thumb-img", src: item.thumbnail_url, alt: item.filename, loading: "lazy" })
               : React.createElement("div", { className: "thumb-placeholder" }, "No thumbnail")
           ),
       photoViewer,

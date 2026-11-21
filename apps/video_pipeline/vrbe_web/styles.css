@@ -442,6 +442,10 @@ button:disabled {
   display: block;
 }
 
+.thumb-img.thumb-photo {
+  object-fit: contain;
+}
+
 .thumb-placeholder {
   display: grid;
   place-items: center;
