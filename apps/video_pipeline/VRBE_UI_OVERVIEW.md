@@ -44,15 +44,18 @@ Out of scope for this phase:
 ## Search behavior
 
 Frontend sends filters to `GET /api/vrbe/search`:
-- `query` (spoken/transcript terms)
-- `recorded_preset`: `last_week` | `last_month` | `six_months` | `last_year`. Omitted means Forever. Matches `videos.created_time` (recording date), not `ingested_at`. Videos with null `created_time` are excluded by any preset other than Forever.
+- `query`: unified search across transcript words and file names. Case-insensitive partial matching. Each space-separated term matches if it is found in any of those fields. The server returns one row per video, with `match_fields` (`transcript`, `filename`, or both) and, for transcript matches, a `clip_start_s`/`clip_end_s` at the matched words. Filename-only matches have no timestamp and open at 0. Photos match by file name only. Title matching is not implemented, because videos have no title column.
+- `recorded_preset`: `today` | `last_week` | `last_month` | `six_months` | `last_year`. Omitted means Forever. Matches `videos.created_time` (recording date), not `ingested_at`. Videos with null `created_time` are excluded by any preset other than Forever.
+- `today_start`: required when a preset is `today`. It must be an ISO datetime with a UTC offset. The UI sends the browser's local midnight, so "Today" means local midnight through now. The server falls back to its own local midnight if the value is omitted. Naive datetimes return 400.
 - `camera`: `drone` | `gopro` | `sony` | `other`. Omitted means All. See the camera rule below.
-- `uploaded_preset`: same values as `recorded_preset`. Omitted means Forever. Matches `videos.ingested_at` (import date). `uploaded_from` and `uploaded_to` are still accepted for compatibility but the UI no longer sends them.
+- `uploaded_preset`: same values as `recorded_preset`, including `today`. Omitted means Forever. Matches `videos.ingested_at` (import date). `uploaded_from` and `uploaded_to` are still accepted for compatibility but the UI no longer sends them.
+- `media`: `all` | `video` | `image`. Omitted means All.
+- `sort`: `recorded_desc` (default) | `recorded_asc` | `size_desc` | `size_asc` | `duration_desc` | `duration_asc`. Applied in SQL across the whole filtered set, with the video id as a tie-breaker, so offset paging stays stable. Duration sorts photos last. File size uses `videos.size_bytes`.
 - `project_id` (only videos assigned to this project)
 - `unassigned=true` (only videos with `project_id` null). Combining it with `project_id` returns 400.
 - `page`, `page_size`. The UI requests 24 per batch and increments `page` as the user scrolls. The server caps `page_size` at 96.
 
-All filters run server-side against the whole library. Each result includes `project_id`, `assigned_project_title` (null when unassigned), and `camera_type` (`drone`, `gopro`, `sony`, `other`).
+All filters run server-side against the whole library. Each result includes `project_id`, `assigned_project_title` (null when unassigned), `camera_type` (`drone`, `gopro`, `sony`, `other`), `file_size_bytes`, and `match_fields`. Video cards show the duration and the human-readable file size, and a "Matched …" badge when a search term matched.
 
 Camera rule (computed in SQL at query time, no media reads, no NAS checks, no stored column). The first matching rule wins:
 - `drone`: basename starts with `DJI`. No DJI footage has been verified yet.
@@ -62,7 +65,7 @@ Camera rule (computed in SQL at query time, no media reads, no NAS checks, no st
 Limitations: this is filename and folder based, so it is a heuristic. Drone is unverified. Non-matching files under `/processed/` that use GoPro names are classified as GoPro.
 
 The VRBE tab shows a stationary top panel split into two columns (about 25% filters, 75% Manual Characterization). Only the results area scrolls.
-- Left column: transcript search, Recorded, Uploaded, Camera, Project, and Reset.
+- Left column: unified search (transcript or file name), Recorded, Uploaded, Camera, Media, Project, Sort, and Reset.
 - Right column: Manual Characterization, with three fixed columns: Project Assignment, the selection information, and Add to Scene (destination project and scene selectors plus the button). The columns keep their positions and approximate size whether zero, one, or many videos are selected. One selected video shows its filename and scene usages. Several show "N videos selected" and an assigned-project summary in the same place. The usage list is height-constrained and scrolls internally. On narrow screens the 25/75 split stacks, but the three Manual Characterization columns do not.
 - Each result card has a `+` button (add to the destination scene) and a `-` button (remove from the destination scene), plus an "In scene" indicator when the video is used there.
 

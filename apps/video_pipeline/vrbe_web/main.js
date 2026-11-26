@@ -12,6 +12,19 @@ function fmtIsoShort(value) {
   }
 }
 
+function fmtBytes(bytes) {
+  if (bytes == null) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = Number(bytes);
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const shown = unit === 0 || value >= 10 ? Math.round(value) : value.toFixed(1);
+  return `${shown} ${units[unit]}`;
+}
+
 function fmtSeconds(seconds) {
   const total = Math.max(0, Math.floor(seconds));
   const h = Math.floor(total / 3600);
@@ -252,7 +265,12 @@ function VideoCard({
       React.createElement("div", { className: "card-body" },
         actionBar,
         isImage && React.createElement("span", { className: "media-badge", title: "Still photo" }, "Photo"),
+        item.match_fields && item.match_fields.length > 0 && React.createElement("span", {
+          className: "match-badge",
+          title: "Which field matched the search",
+        }, `Matched ${item.match_fields.join(" + ")}`),
         React.createElement("div", { className: "filename", title: item.filename }, item.filename),
+        !isImage && React.createElement("div", { className: "meta" }, `Duration ${item.duration_s == null ? "—" : fmtSeconds(item.duration_s)} • ${fmtBytes(item.file_size_bytes)}`),
         React.createElement("div", { className: "meta" }, `${isImage ? "Photo" : `Clip ${clipLabel}`} • Recorded ${fmtIsoShort(item.recorded_at)} • Uploaded ${fmtIsoShort(item.uploaded_at)}`),
         item.processing_status === "failed" && React.createElement("div", { className: "meta warn" }, "Processing failed"),
         item.processing_status === "partial" && React.createElement("div", { className: "meta warn" },
@@ -1258,6 +1276,7 @@ function ProjectDesign() {
 }
 
 const DATE_PRESET_OPTIONS = [
+  { value: "today", label: "Today" },
   { value: "last_week", label: "Last week" },
   { value: "last_month", label: "Last month" },
   { value: "six_months", label: "6 months" },
@@ -1271,6 +1290,15 @@ const CAMERA_OPTIONS = [
   { value: "gopro", label: "GoPro" },
   { value: "sony", label: "Sony" },
   { value: "other", label: "Other" },
+];
+
+const SORT_OPTIONS = [
+  { value: "recorded_desc", label: "Recorded — newest first" },
+  { value: "recorded_asc", label: "Recorded — oldest first" },
+  { value: "size_desc", label: "File size — largest first" },
+  { value: "size_asc", label: "File size — smallest first" },
+  { value: "duration_desc", label: "Duration — longest first" },
+  { value: "duration_asc", label: "Duration — shortest first" },
 ];
 
 const MEDIA_OPTIONS = [
@@ -1559,6 +1587,7 @@ function App() {
   const [recordedPreset, setRecordedPreset] = useState("forever");
   const [camera, setCamera] = useState("all");
   const [media, setMedia] = useState("all");
+  const [sort, setSort] = useState("recorded_desc");
   const [projectFilter, setProjectFilter] = useState("all");
   const [projects, setProjects] = useState([]);
   const [projectsError, setProjectsError] = useState("");
@@ -1830,12 +1859,19 @@ function App() {
     if (query.trim()) params.set("query", query.trim());
     if (recordedPreset !== "forever") params.set("recorded_preset", recordedPreset);
     if (uploadedPreset !== "forever") params.set("uploaded_preset", uploadedPreset);
+    if (recordedPreset === "today" || uploadedPreset === "today") {
+      // "Today" starts at the browser's local midnight; the server clock is UTC.
+      const midnight = new Date();
+      midnight.setHours(0, 0, 0, 0);
+      params.set("today_start", midnight.toISOString());
+    }
     if (camera !== "all") params.set("camera", camera);
     if (media !== "all") params.set("media", media);
+    if (sort !== "recorded_desc") params.set("sort", sort);
     if (projectFilter === "unassigned") params.set("unassigned", "true");
     else if (projectFilter !== "all") params.set("project_id", projectFilter);
     return params.toString();
-  }, [query, recordedPreset, uploadedPreset, camera, media, projectFilter]);
+  }, [query, recordedPreset, uploadedPreset, camera, media, sort, projectFilter]);
 
   // Writes the ref and state together so async handlers always read the latest loaded results.
   const updateResults = useCallback((next) => {
@@ -2038,10 +2074,10 @@ function App() {
         React.createElement("div", { className: "search-columns" },
           React.createElement("div", { className: "search-filters" },
             React.createElement("div", { className: "field" },
-              React.createElement("label", null, "Spoken audio / transcript"),
+              React.createElement("label", null, "Transcript or filename"),
               React.createElement("input", {
                 type: "text",
-                placeholder: "Search spoken words…",
+                placeholder: "Spoken words or file name…",
                 value: query,
                 onChange: (e) => setQuery(e.target.value),
                 onKeyDown: (e) => { if (e.key === "Enter") runSearch(); },
@@ -2092,6 +2128,14 @@ function App() {
                   React.createElement("option", { value: "unassigned" }, "Unassigned"),
                   ...projectOptions
                 )
+              ),
+              React.createElement("div", { className: "field" },
+                React.createElement("label", { htmlFor: "vrbe-sort" }, "Sort"),
+                React.createElement("select", {
+                  id: "vrbe-sort",
+                  value: sort,
+                  onChange: (e) => setSort(e.target.value),
+                }, SORT_OPTIONS.map((o) => React.createElement("option", { key: o.value, value: o.value }, o.label)))
               )
             ),
             React.createElement("div", { className: "filter-actions" },
@@ -2105,6 +2149,7 @@ function App() {
                   setRecordedPreset("forever");
                   setCamera("all");
                   setMedia("all");
+                  setSort("recorded_desc");
                   setProjectFilter("all");
                   setUploadedPreset("forever");
                 },

@@ -109,6 +109,9 @@ class SearchResultItem(BaseModel):
     assigned_project_title: Optional[str] = None
     camera_type: Optional[str] = None
     processing_status: Literal["ready", "partial", "failed"] = "ready"
+    file_size_bytes: Optional[int] = None
+    # Which fields matched the search text. Empty when there is no query.
+    match_fields: list[Literal["transcript", "filename"]] = []
 
 
 class ClipDurationUpdate(BaseModel):
@@ -398,9 +401,21 @@ def get_image_original(video_id: int):
     return FileResponse(source, media_type=mime, headers=DERIVED_CACHE_HEADERS)
 
 
-DatePreset = Literal["last_week", "last_month", "six_months", "last_year", "forever"]
+DatePreset = Literal["today", "last_week", "last_month", "six_months", "last_year", "forever"]
 CameraFilter = Literal["all", "drone", "gopro", "sony", "other"]
 MediaFilter = Literal["all", "video", "image"]
+SortOption = Literal["recorded_desc", "recorded_asc", "size_desc", "size_asc", "duration_desc", "duration_asc"]
+
+# Every ORDER BY ends with a unique id so offset paging stays stable across batches.
+SORT_ORDER_SQL = {
+    "recorded_desc": "COALESCE(v.created_time, v.ingested_at) DESC, v.id DESC",
+    "recorded_asc": "COALESCE(v.created_time, v.ingested_at) ASC, v.id ASC",
+    "size_desc": "v.size_bytes DESC, v.id DESC",
+    "size_asc": "v.size_bytes ASC, v.id ASC",
+    # Photos have no duration, so they sort last in both directions.
+    "duration_desc": "v.duration_s DESC NULLS LAST, v.id DESC",
+    "duration_asc": "v.duration_s ASC NULLS LAST, v.id ASC",
+}
 
 # Window per preset. Used for both recording date (videos.created_time) and
 # upload/import date (videos.ingested_at).
@@ -410,6 +425,12 @@ DATE_PRESET_WINDOWS = {
     "six_months": "6 months",
     "last_year": "1 year",
 }
+
+
+def _like_pattern(term: str) -> str:
+    """Case-insensitive contains-pattern for ILIKE ... ESCAPE '!'."""
+    escaped = term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    return f"%{escaped}%"
 
 # Camera is derived from the filename and folder only (no media reads), so it
 # is computed in SQL at query time. Order matters: first match wins.
@@ -437,9 +458,14 @@ def search_vrbe(
     uploaded_preset: DatePreset = Query(default="forever"),
     camera: CameraFilter = Query(default="all"),
     media: MediaFilter = Query(default="all"),
+    sort: SortOption = Query(default="recorded_desc"),
+    # Browser's local midnight for the "today" preset, as an ISO datetime with a UTC offset.
+    today_start: Optional[datetime] = Query(default=None),
 ):
     if unassigned and project_id is not None:
         raise HTTPException(status_code=400, detail="project_id and unassigned are mutually exclusive")
+    if today_start is not None and today_start.tzinfo is None:
+        raise HTTPException(status_code=400, detail="today_start must include a timezone offset")
 
     cleaned_query = (query or "").strip().lower()
     query_terms = [t for t in cleaned_query.split() if t]
@@ -465,11 +491,18 @@ def search_vrbe(
     if recorded_to is not None:
         where_clauses.append("v.created_time::date <= :recorded_to")
         params["recorded_to"] = recorded_to
-    if recorded_preset in DATE_PRESET_WINDOWS:
+    if recorded_preset == "today":
+        # Local midnight through now. The server clock is UTC, so the browser supplies its midnight.
+        params["day_start"] = today_start or datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        where_clauses.append("v.created_time >= :day_start AND v.created_time <= now()")
+    elif recorded_preset in DATE_PRESET_WINDOWS:
         # Videos without a recording date are excluded by any preset other than Forever.
         where_clauses.append("v.created_time >= now() - CAST(:recorded_window AS interval)")
         params["recorded_window"] = DATE_PRESET_WINDOWS[recorded_preset]
-    if uploaded_preset in DATE_PRESET_WINDOWS:
+    if uploaded_preset == "today":
+        params["day_start"] = today_start or datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        where_clauses.append("v.ingested_at >= :day_start AND v.ingested_at <= now()")
+    elif uploaded_preset in DATE_PRESET_WINDOWS:
         # Videos without an import date are excluded by any preset other than Forever.
         where_clauses.append("v.ingested_at >= now() - CAST(:uploaded_window AS interval)")
         params["uploaded_window"] = DATE_PRESET_WINDOWS[uploaded_preset]
@@ -491,6 +524,8 @@ def search_vrbe(
     hits_cte = ""
     hits_join = ""
     hits_filter = ""
+    transcript_hit_sql = "FALSE"
+    filename_hit_sql = "FALSE"
     select_hit_cols = """
         NULL::double precision AS clip_start_s,
         NULL::double precision AS clip_end_s,
@@ -504,23 +539,32 @@ def search_vrbe(
     """
 
     if query_terms:
-        params["query_terms"] = query_terms
-        # Photos have no transcript, so they never match a spoken-word query.
-        where_clauses.append("v.media_type = 'video'")
-        hits_cte = """
+        # Each term is a case-insensitive partial match against transcript words,
+        # the stored file name, and the original file name (photos). A video
+        # matching several fields still produces a single row.
+        term_params = {f"term_{i}": _like_pattern(term) for i, term in enumerate(query_terms)}
+        params.update(term_params)
+        word_sql = " OR ".join(f"tw.word ILIKE :{name} ESCAPE '!'" for name in term_params)
+        filename_sql = " OR ".join(
+            f"{_BASENAME_SQL} ILIKE :{name} ESCAPE '!' OR COALESCE(v.original_filename, '') ILIKE :{name} ESCAPE '!'"
+            for name in term_params
+        )
+        hits_cte = f"""
             WITH word_hits AS (
                 SELECT
                     tw.video_id,
                     MIN(tw.start_s) AS clip_start_s,
                     MAX(tw.end_s) AS clip_end_s
                 FROM transcript_words tw
-                WHERE tw.word = ANY(:query_terms)
+                WHERE {word_sql}
                 GROUP BY tw.video_id
             )
         """
-        hits_join = "JOIN word_hits wh ON wh.video_id = v.id"
-        hits_filter = "AND wh.video_id IS NOT NULL"
-        select_hit_cols = """
+        hits_join = "LEFT JOIN word_hits wh ON wh.video_id = v.id"
+        transcript_hit_sql = "(wh.video_id IS NOT NULL)"
+        filename_hit_sql = f"({filename_sql})"
+        hits_filter = f"AND (wh.video_id IS NOT NULL OR {filename_hit_sql})"
+        select_hit_cols = f"""
             wh.clip_start_s,
             wh.clip_end_s,
             COALESCE(
@@ -542,9 +586,6 @@ def search_vrbe(
                 )
             ) AS transcript_match,
         """
-
-    if query_terms:
-        where_clauses.append("v.has_transcript = true")
     where_sql = " AND ".join(where_clauses)
 
     search_sql = f"""
@@ -562,15 +603,18 @@ def search_vrbe(
             v.transcript_reason,
             v.project_id,
             p.title AS assigned_project_title,
+            v.size_bytes AS file_size_bytes,
             {CAMERA_KIND_SQL} AS camera_type,
             {select_hit_cols}
+            {transcript_hit_sql} AS transcript_hit,
+            {filename_hit_sql} AS filename_hit,
             COUNT(*) OVER() AS total_count
         FROM videos v
         LEFT JOIN projects p ON p.id = v.project_id
         {hits_join}
         WHERE {where_sql}
         {hits_filter}
-        ORDER BY COALESCE(v.created_time, v.ingested_at) DESC, v.id DESC
+        ORDER BY {SORT_ORDER_SQL[sort]}
         LIMIT :limit OFFSET :offset
     """
 
@@ -598,17 +642,24 @@ def search_vrbe(
         source_path = Path(row["video_path"])
         proxy_ready = bool(row["proxy_ready"])
         proxy_url = f"/api/vrbe/videos/{row['video_id']}/proxy" if proxy_ready else None
+        match_fields: list[str] = []
+        if row["transcript_hit"]:
+            match_fields.append("transcript")
+        if row["filename_hit"]:
+            match_fields.append("filename")
         items.append(
             SearchResultItem(
                 video_id=int(row["video_id"]),
                 filename=source_path.name,
                 video_path=row["video_path"],
                 duration_s=float(row["duration_s"]) if row["duration_s"] is not None else None,
+                file_size_bytes=int(row["file_size_bytes"]) if row["file_size_bytes"] is not None else None,
                 recorded_at=_iso_date(row["created_time"]),
                 uploaded_at=_iso_date(row["ingested_at"]),
                 clip_start_s=clip_start,
                 clip_end_s=max(clip_start + 0.25, clip_end),
                 transcript_match=row["transcript_match"],
+                match_fields=match_fields,
                 thumbnail_url=thumb_url,
                 proxy_url=proxy_url,
                 proxy_ready=proxy_ready,

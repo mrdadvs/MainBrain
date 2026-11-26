@@ -494,6 +494,17 @@ button:disabled {
   margin-bottom: 4px;
 }
 
+.match-badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid #5b5a8a;
+  color: #c9c8f2;
+  margin: 0 0 4px 4px;
+}
+
 .photo-duration {
   display: inline-flex;
   align-items: center;

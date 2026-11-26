@@ -62,6 +62,7 @@ def _search(**overrides):
         query=None, recorded_from=None, recorded_to=None,
         uploaded_from=None, uploaded_to=None, page=1, page_size=96, project_id=None,
         unassigned=False, recorded_preset="forever", uploaded_preset="forever", camera="all", media="all",
+        sort="recorded_desc", today_start=None,
     )
     kwargs.update(overrides)
     return api.search_vrbe(**kwargs)
