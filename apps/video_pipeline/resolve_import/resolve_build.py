@@ -9,6 +9,7 @@ import os
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 from .manifest import pending_clips
 from .plan import ClipItem, ImportPlan, SceneBin, project_tag, resolve_project_name
@@ -99,10 +100,13 @@ def _place_clip(media_pool, media_storage, clip: ClipItem, path: Path) -> list:
     return media_storage.AddItemListToMediaPool([info])
 
 
-def import_plan_into_resolve(resolve, plan: ImportPlan, media_dir: Path, manifest: dict, save) -> BuildResult:
+def import_plan_into_resolve(
+    resolve, plan: ImportPlan, media_dir: Path, manifest: dict, save, on_clip: Callable[[str], None] | None = None
+) -> BuildResult:
     """Add missing bins and clip selections. Clips already in the manifest are skipped.
 
     `save` is called as soon as Resolve returns each new item, so an interrupted run resumes without duplicates.
+    `on_clip` receives each clip name after it is added (for progress display).
     Any scripting exception is reported as ResolveImportError; copied media and the manifest are kept.
     """
     pending = pending_clips(plan, manifest)
@@ -151,6 +155,8 @@ def import_plan_into_resolve(resolve, plan: ImportPlan, media_dir: Path, manifes
                     result.warnings.append(f"Could not rename {clip.name}; it keeps Resolve's default name")
                 if clip.start_frame is None and not _folder_contains(folder, item):
                     result.warnings.append(f"{clip.name}: Resolve did not place the image in {scene.bin_name}; check it manually")
+                if on_clip:
+                    on_clip(clip.name)
     except ResolveImportError:
         raise
     except Exception as exc:

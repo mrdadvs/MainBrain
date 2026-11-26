@@ -65,11 +65,19 @@ class Preflight:
     transfer_bytes: int
     free_bytes: int
     warnings: tuple[str, ...]
+    already_local_count: int
+    transfer_count: int
 
 
 def fetch_import_plan(api_url: str, project_id: int) -> dict:
     url = f"{api_url.rstrip('/')}/api/projects/{project_id}/import-plan"
     with urlopen(url, timeout=30) as response:
+        return json.load(response)
+
+
+def fetch_projects(api_url: str) -> list[dict]:
+    """Return the VRBE project list as {id, title, scene_count, ...} dicts."""
+    with urlopen(f"{api_url.rstrip('/')}/api/projects", timeout=30) as response:
         return json.load(response)
 
 
@@ -162,6 +170,7 @@ def resolve_project_name(plan: ImportPlan) -> str:
 def build_preflight(plan: ImportPlan, media_dir: Path, already_local: set[str], free_bytes: int) -> Preflight:
     total = sum(src.size_bytes for src in plan.sources.values())
     local = sum(src.size_bytes for src in plan.sources.values() if src.local_name in already_local)
+    local_count = sum(1 for src in plan.sources.values() if src.local_name in already_local)
     return Preflight(
         destination=str(media_dir),
         scene_count=len(plan.scenes),
@@ -172,4 +181,6 @@ def build_preflight(plan: ImportPlan, media_dir: Path, already_local: set[str], 
         transfer_bytes=total - local,
         free_bytes=free_bytes,
         warnings=tuple(plan.warnings),
+        already_local_count=local_count,
+        transfer_count=len(plan.sources) - local_count,
     )

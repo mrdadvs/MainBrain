@@ -23,6 +23,28 @@ def save_config(config: dict, path: Path = CONFIG_PATH) -> None:
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
 
+def update_config(updates: dict, path: Path = CONFIG_PATH) -> dict:
+    """Merge the given keys into the saved settings, keeping every other key."""
+    config = load_config(path)
+    config.update(updates)
+    save_config(config, path)
+    return config
+
+
+def remembered_settings(
+    api_url: str, local_root: str, project_id: int | None, nas_server_prefix: str, nas_windows_root: str
+) -> dict:
+    """Window settings to save. Empty values are skipped so a blank field never erases a saved setting."""
+    values = {
+        "api_url": api_url,
+        "local_root": local_root,
+        "last_project_id": project_id,
+        "nas_server_prefix": nas_server_prefix,
+        "nas_windows_root": nas_windows_root,
+    }
+    return {key: value for key, value in values.items() if value not in (None, "")}
+
+
 def get_or_prompt(
     config: dict,
     key: str,

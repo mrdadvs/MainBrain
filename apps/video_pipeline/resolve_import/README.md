@@ -99,6 +99,24 @@ python -m resolve_import 3 --api-url http://192.168.1.50:8502 --dest C:\VRBE
 Media lands in `C:\VRBE\VRBE-3\media\` and the Resolve project is `Digital Skylight [VRBE 3]`. Add `--yes` only after the preflight has been reviewed.
 
 
+## Windows GUI
+
+Run with no arguments to open the window (Tkinter, part of the standard Python install):
+
+```powershell
+cd C:\Dev\MainBrain\apps\video_pipeline
+python -m resolve_import
+```
+
+- **Project** is a dropdown of VRBE projects from the API. **Refresh** reloads the list and the preview.
+- **Destination** is the local root folder. **Browse** opens a native folder picker.
+- The preview updates automatically after a project or destination change. It shows scenes, assigned clips, unique source videos, videos already downloaded and to download, total and required transfer size, free disk space, clip assignments to add to Resolve, and the Resolve project name.
+- **Import** asks for confirmation, copies the missing originals with a byte progress bar, verifies each file (SHA-256), then adds bins and clips to Resolve. The status line shows the current file and operation (copying, verifying, importing) and the final result. Errors and warnings are written to the log.
+- **Cancel** is available before the Resolve step. It stops between files. Verified files and `import_manifest.json` are kept, so the next run resumes without copying them again.
+- The last project, destination, API URL, and NAS mapping are saved to `resolve_import.local.json` (Git-ignored). Empty fields are not saved.
+
+The GUI uses the same preflight, copy, manifest, and Resolve code as the command line. Resolve calls run on a worker thread so the window stays responsive. The CLI (`python -m resolve_import <project_id> ...`) is unchanged.
+
 ## Usage
 
 ```
@@ -191,4 +209,4 @@ From `apps/video_pipeline`:
 python -m pytest test_resolve_import.py -q
 ```
 
-The tests use a fake Resolve object and temporary folders. They do not need a NAS or a running Resolve.
+The tests use a fake Resolve object and temporary folders. They do not need a NAS or a running Resolve. They do not open the GUI, so they run on machines without Tkinter.

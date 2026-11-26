@@ -5,14 +5,17 @@ Resolve itself is replaced by a small fake that records what would be added to t
 
 import hashlib
 import itertools
+from dataclasses import replace
 
 import pytest
 
-from resolve_import.config import get_or_prompt, load_config
-from resolve_import.manifest import is_downloaded
+from resolve_import.__main__ import wants_gui
+from resolve_import.config import get_or_prompt, load_config, remembered_settings, save_config, update_config
+from resolve_import.manifest import is_downloaded, load_manifest
 from resolve_import.plan import build_plan, build_preflight, nas_windows_path, resolve_project_name
 from resolve_import.resolve_build import ResolveImportError, import_plan_into_resolve
 from resolve_import.transfer import TransferError, copy_verified
+from resolve_import.workflow import Status, copy_missing, preview_still_valid, prepare_from_payload, run_import
 
 PREFIX = "/mnt/nas"
 WINDOWS_ROOT = r"\\192.168.1.3\media"
@@ -375,3 +378,109 @@ def test_scripting_error_is_reported_and_rerun_resumes_without_duplicates(tmp_pa
     assert len(resolve.manager.projects) == 1
     project = resolve.manager.projects[resolve_project_name(plan)]
     assert sum(len(folder.clips) for folder in project.pool.root.subfolders) == 3
+
+
+def test_update_config_merges_and_empty_window_settings_are_not_saved(tmp_path):
+    path = tmp_path / "config.json"
+    save_config({"nas_server_prefix": "/mnt/nas"}, path)
+
+    update_config({"api_url": "http://192.168.1.50:8502"}, path)
+    settings = remembered_settings("http://192.168.1.50:8502", "", None, "/mnt/nas", r"\\mdv_data\media")
+
+    assert load_config(path) == {"nas_server_prefix": "/mnt/nas", "api_url": "http://192.168.1.50:8502"}
+    assert settings == {
+        "api_url": "http://192.168.1.50:8502",
+        "nas_server_prefix": "/mnt/nas",
+        "nas_windows_root": r"\\mdv_data\media",
+    }
+
+
+def test_no_arguments_opens_the_window_and_options_keep_the_cli():
+    assert wants_gui([])
+    assert not wants_gui(["3", "--preflight-only"])
+
+
+def _local_payload(nas_dir):
+    """Raw payload whose original files exist on disk, so copying and hash checks really run."""
+    raw = _raw_payload()
+    nas_dir.mkdir()
+    for src in raw["sources"]:
+        data = src["filename"].encode() * 40
+        (nas_dir / src["filename"]).write_bytes(data)
+        src["size_bytes"] = len(data)
+        src["sha256"] = hashlib.sha256(data).hexdigest()
+    return raw
+
+
+def _prepare_local(raw, nas_dir, local_root):
+    """Prepare from the payload, pointing each NAS path at its local stand-in file."""
+    prepared = prepare_from_payload(raw, local_root, nas_server_prefix=PREFIX, nas_windows_root=WINDOWS_ROOT)
+    prepared.missing = [replace(src, nas_windows_path=str(nas_dir / src.filename)) for src in prepared.missing]
+    return prepared
+
+
+def test_copy_reports_verify_then_copied_and_rerun_transfers_nothing(tmp_path):
+    nas, local = tmp_path / "nas", tmp_path / "local"
+    raw = _local_payload(nas)
+    prepared = _prepare_local(raw, nas, local)
+    assert (prepared.preflight.transfer_count, prepared.preflight.already_local_count) == (2, 0)
+    assert len(prepared.pending) == 3 and not prepared.resolve_project_recorded
+
+    events = []
+    assert copy_missing(prepared, progress=events.append)
+
+    assert [e.phase for e in events if e.phase != "copying"] == ["verifying", "copied", "verifying", "copied"]
+    assert events[-1].bytes_done == events[-1].bytes_total == prepared.preflight.transfer_bytes
+
+    rerun = _prepare_local(raw, nas, local)
+    assert (rerun.preflight.transfer_count, rerun.preflight.transfer_bytes) == (0, 0)
+    assert rerun.preflight.already_local_count == 2 and rerun.missing == []
+
+
+def test_cancel_between_files_keeps_verified_file_and_resumes(tmp_path):
+    nas, local = tmp_path / "nas", tmp_path / "local"
+    raw = _local_payload(nas)
+    prepared = _prepare_local(raw, nas, local)
+    copied = []
+
+    def on_progress(event):
+        if event.phase == "copied":
+            copied.append(event.filename)
+
+    outcome = run_import(prepared, progress=on_progress, cancelled=lambda: bool(copied), copy_only=True)
+
+    assert outcome.status is Status.CANCELLED
+    assert len(copied) == 1
+    assert len(load_manifest(prepared.project_dir, 3)["sources"]) == 1
+    rerun = _prepare_local(raw, nas, local)
+    assert (rerun.preflight.transfer_count, rerun.preflight.already_local_count) == (1, 1)
+
+
+def test_insufficient_space_stops_before_any_copy(tmp_path):
+    nas = tmp_path / "nas"
+    prepared = _prepare_local(_local_payload(nas), nas, tmp_path / "local")
+    prepared.preflight = replace(prepared.preflight, free_bytes=0)
+
+    outcome = run_import(prepared, copy_only=True)
+
+    assert outcome.status is Status.NO_SPACE
+    assert not prepared.media_dir.exists()
+
+
+def test_copy_only_records_media_and_skips_resolve(tmp_path):
+    nas = tmp_path / "nas"
+    prepared = _prepare_local(_local_payload(nas), nas, tmp_path / "local")
+
+    outcome = run_import(prepared, copy_only=True)
+
+    assert (outcome.status, outcome.result) == (Status.OK, None)
+    assert set(load_manifest(prepared.project_dir, 3)["sources"]) == {src.local_name for src in prepared.plan.sources.values()}
+
+
+def test_preview_is_stale_when_transfer_or_clip_selection_changes(tmp_path):
+    nas = tmp_path / "nas"
+    shown = _prepare_local(_local_payload(nas), nas, tmp_path / "local")
+
+    assert preview_still_valid(shown, replace(shown))
+    assert not preview_still_valid(shown, replace(shown, pending=shown.pending[:-1]))
+    assert not preview_still_valid(shown, replace(shown, missing=shown.missing[:1]))

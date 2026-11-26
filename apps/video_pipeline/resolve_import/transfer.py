@@ -30,6 +30,7 @@ def copy_verified(
     size_bytes: int,
     sha256: str,
     progress: Callable[[int], None] | None = None,
+    on_verify: Callable[[], None] | None = None,
 ) -> None:
     """Copy to a .partial file, check size and hash, then rename into place."""
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -46,6 +47,8 @@ def copy_verified(
             os.fsync(dst.fileno())
         if copied != size_bytes:
             raise TransferError(f"{source.name}: copied {copied} bytes, expected {size_bytes}")
+        if on_verify:
+            on_verify()
         if sha256_of_file(partial) != sha256:
             raise TransferError(f"{source.name}: SHA-256 mismatch after copy")
         os.replace(partial, target)
