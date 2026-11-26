@@ -6,6 +6,7 @@ test rows persist. API route handlers are called directly, like test_api_search.
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import PurePosixPath
 
 import pytest
 from fastapi import HTTPException
@@ -563,3 +564,25 @@ def test_image_duration_edit_changes_only_photo_clips_and_rejects_bad_values(con
 
     stored = conn.execute(text("SELECT end_s FROM scene_clips WHERE id = :id"), {"id": photo_clip}).scalar()
     assert stored == 12.5
+
+
+def test_import_plan_orders_scenes_and_lists_shared_source_once(conn):
+    project = _make_project(conn, "Import plan")
+    shared = _make_video(conn)
+    other = _make_video(conn)
+    opening = _make_scene(project, "Opening")
+    closing = _make_scene(project, "Closing")
+    _attach_clip(opening, shared, 0.0)
+    closing_shared = _attach_clip(closing, shared, 10.0)
+    closing_other = _attach_clip(closing, other, 2.0)
+
+    with api.get_db() as db:
+        plan = api.load_import_plan(project, db)
+        assert api.load_import_plan(project + 1000000, db) is None
+
+    assert [scene["title"] for scene in plan["scenes"]] == ["Opening", "Closing"]
+    assert [clip["id"] for clip in plan["scenes"][1]["clips"]] == [closing_shared, closing_other]
+    assert sorted(source["video_id"] for source in plan["sources"]) == sorted([shared, other])
+    shared_source = next(source for source in plan["sources"] if source["video_id"] == shared)
+    assert shared_source["filename"] == PurePosixPath(shared_source["nas_path"]).name
+    assert shared_source["size_bytes"] == 1000

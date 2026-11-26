@@ -10,7 +10,7 @@ Uses plain SQL via SQLAlchemy core — no async, no heavy ORM magic.
 import os
 from datetime import date
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal, Optional
 
 from dotenv import load_dotenv
@@ -845,6 +845,98 @@ def get_project(project_id: int):
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
     return project
+
+
+def load_import_plan(project_id: int, db: Session) -> dict | None:
+    """
+    Read-only export for the DaVinci Resolve importer: ordered scenes, their clip
+    selections, and each referenced source file exactly once with the metadata
+    needed to copy and verify it. Returns None if the project does not exist.
+    """
+    project = db.execute(text("""
+        SELECT id, title, description FROM projects WHERE id = :id
+    """), {"id": project_id}).mappings().first()
+    if project is None:
+        return None
+
+    rows = db.execute(text("""
+        SELECT
+            ps.id           AS scene_id,
+            ps.sort_order   AS scene_order,
+            ps.title        AS scene_title,
+            sc.id           AS clip_id,
+            sc.sort_order   AS clip_order,
+            sc.start_s,
+            sc.end_s,
+            sc.clip_type,
+            v.id            AS video_id,
+            v.path,
+            v.original_filename,
+            v.size_bytes,
+            v.sha256,
+            v.fps,
+            v.duration_s,
+            v.media_type
+        FROM project_scenes ps
+        LEFT JOIN scene_clips sc ON sc.scene_id = ps.id
+        LEFT JOIN videos v       ON v.id = sc.video_id
+        WHERE ps.project_id = :id
+        ORDER BY ps.sort_order ASC NULLS LAST, ps.id,
+                 sc.sort_order ASC NULLS LAST, sc.id
+    """), {"id": project_id}).mappings().all()
+
+    scenes: dict[int, dict] = {}
+    sources: dict[int, dict] = {}
+    for row in rows:
+        scene = scenes.setdefault(row["scene_id"], {
+            "id":          row["scene_id"],
+            "scene_order": row["scene_order"],
+            "title":       row["scene_title"],
+            "clips":       [],
+        })
+        if row["clip_id"] is None:
+            continue
+
+        if row["video_id"] not in sources:
+            sources[row["video_id"]] = {
+                "video_id":   row["video_id"],
+                "media_type": row["media_type"],
+                "nas_path":   row["path"],
+                "filename":   row["original_filename"] or PurePosixPath(row["path"]).name,
+                "size_bytes": row["size_bytes"],
+                "sha256":     row["sha256"],
+                "fps":        row["fps"],
+                "duration_s": row["duration_s"],
+            }
+
+        scene["clips"].append({
+            "id":            row["clip_id"],
+            "video_id":      row["video_id"],
+            "media_type":    row["media_type"],
+            "start_seconds": row["start_s"],
+            "end_seconds":   row["end_s"],
+            "clip_type":     row["clip_type"],
+            "sort_order":    row["clip_order"],
+        })
+
+    return {
+        "project": {
+            "id":          project["id"],
+            "title":       project["title"],
+            "description": project["description"] or "",
+        },
+        "scenes":  list(scenes.values()),
+        "sources": list(sources.values()),
+    }
+
+
+@app.get("/api/projects/{project_id}/import-plan")
+def get_project_import_plan(project_id: int):
+    with get_db() as db:
+        plan = load_import_plan(project_id, db)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return plan
 
 
 @app.patch("/api/projects/{project_id}")

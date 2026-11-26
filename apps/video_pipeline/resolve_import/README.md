@@ -1,0 +1,191 @@
+# VRBE → DaVinci Resolve importer
+
+Windows-side tool that copies a VRBE project's original source media from the NAS to the laptop, then builds the matching DaVinci Resolve Studio project (numbered scene bins and named clip selections). Resolve then works fully offline.
+
+Out of scope by design: MainBrain proxies, bidirectional sync, a second database, and deleting or overwriting anything in Resolve.
+
+## Setup (Windows laptop, PowerShell)
+
+### 1. Get the code
+
+Clone once:
+
+```powershell
+cd C:\Dev
+git clone https://github.com/mrdadvs/MainBrain.git
+cd C:\Dev\MainBrain
+```
+
+Update later:
+
+```powershell
+cd C:\Dev\MainBrain
+git pull --ff-only origin master
+```
+
+The importer lives in `C:\Dev\MainBrain\apps\video_pipeline\resolve_import`. Its commands run from `C:\Dev\MainBrain\apps\video_pipeline`.
+
+### 2. Install Python
+
+Install 64-bit Python 3.7 or newer from python.org. Tick "Add python.exe to PATH". The importer needs 3.7+ because it uses `dataclasses` and postponed annotations. Blackmagic's scripting README lists Python 3.6+ 64-bit, but this exact Resolve build has not been checked against the Python version chosen here. The first check in step 4 proves it.
+
+No pip packages are needed. The importer uses only the standard library.
+
+```powershell
+py -3 --version
+cd C:\Dev\MainBrain\apps\video_pipeline
+```
+
+### 3. Enable Resolve external scripting
+
+In DaVinci Resolve Studio: *Preferences → System → General → External scripting using* → `Local`. Save, then restart Resolve. The default scripting folder is `%PROGRAMDATA%\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting`. Set `RESOLVE_SCRIPT_API` only if Resolve is installed elsewhere.
+
+### 4. Test the Resolve scripting API
+
+With Resolve open on a project and the setting above enabled, run this from PowerShell:
+
+```powershell
+python -c "import sys; sys.path.append(r'C:\ProgramData\Blackmagic Design\DaVinci Resolve\Support\Developer\Scripting\Modules'); import DaVinciResolveScript as d; r = d.scriptapp('Resolve'); print(r.GetProductName(), r.GetVersionString(), r.GetProjectManager().GetCurrentProject().GetName())"
+```
+
+Expected: the product name, version, and the open project's name. A `None` result or an `AttributeError` means Resolve is closed, external scripting is not set to `Local`, no project is open, or the Python version is not accepted. Fix that before the import.
+
+### 5. Verify NAS connectivity and path mapping
+
+The API returns NAS paths like `/mnt/nas/media/gopro/GX011145.MP4`. The importer maps those to `\\192.168.1.3\media\media\gopro\GX011145.MP4`. Check the mapping by hand first:
+
+```powershell
+Test-Path "\\192.168.1.3\media\media"
+Test-Path "\\192.168.1.3\media\media\gopro\GX011145.MP4"
+Get-Item "\\192.168.1.3\media\media\gopro\GX011145.MP4" | Select-Object Name, Length
+net use
+```
+
+`GX011145.MP4` is a project 3 source of 224,888,592 bytes. Both `Test-Path` calls must return `True`, and the `Length` must match. If the share needs credentials, run `net use \\192.168.1.3\media /user:<NAS user>` first. The importer stores no credentials.
+
+If the share mounts at a different path, create `C:\Dev\MainBrain\apps\video_pipeline\resolve_import\resolve_import.local.json` with the matching keys (it is Git-ignored):
+
+```json
+{
+  "nas_server_prefix": "/mnt/nas",
+  "nas_windows_root": "\\\\192.168.1.3\\media"
+}
+```
+
+### 6. Check API reachability
+
+The laptop must reach the VRBE API. It is served on the MainBrain host, not the laptop:
+
+```powershell
+Invoke-RestMethod http://192.168.1.50:8502/api/projects/3/import-plan | Select-Object -ExpandProperty project
+```
+
+It should print the project 3 title. If it returns 404, the API has not been restarted with this code yet. If the call times out, check the Windows firewall and the LAN path to `192.168.1.50:8502`.
+
+### 7. Run the importer for project 3
+
+Run from `C:\Dev\MainBrain\apps\video_pipeline`. Project 3 is "Digital Skylight". Run the preflight first. It writes nothing:
+
+```powershell
+python -m resolve_import 3 --api-url http://192.168.1.50:8502 --dest C:\VRBE --preflight-only
+```
+
+Then run the import. It prints the same report and asks for confirmation before copying:
+
+```powershell
+python -m resolve_import 3 --api-url http://192.168.1.50:8502 --dest C:\VRBE
+```
+
+Media lands in `C:\VRBE\VRBE-3\media\` and the Resolve project is `Digital Skylight [VRBE 3]`. Add `--yes` only after the preflight has been reviewed.
+
+
+## Usage
+
+```
+python -m resolve_import <project_id> [--api-url URL] [--dest FOLDER]
+                         [--preflight-only] [--copy-only] [--yes]
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `project_id` | VRBE project id. |
+| `--api-url` | VRBE API base URL for this run only. |
+| `--dest` | Local root folder for this run only. |
+| `--preflight-only` | Print the report and stop. Nothing is written. |
+| `--copy-only` | Copy media and record it in the manifest, but do not touch Resolve. |
+| `--yes` | Skip the confirmation prompt. |
+
+On the first run the importer asks for the API URL and local root and saves them to `resolve_import.local.json` next to the package. That file is Git-ignored. Delete it to be asked again.
+
+The preflight report shows scenes, clip selections, unique source files, total original size, already-downloaded size, required transfer, destination, free space, and how many clips will be added to Resolve. The importer asks for confirmation before copying.
+
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success (or preflight-only). |
+| 1 | Cancelled at the confirmation prompt. |
+| 2 | Setup or API error. |
+| 3 | Not enough free space. Nothing was copied. |
+| 4 | Copy or verification failed. Verified files are recorded; rerun to resume. |
+| 5 | Resolve step failed. Copied media is kept; fix the problem and rerun. |
+
+## Layout and idempotency
+
+Each VRBE project gets a stable folder: `<local root>/VRBE-<project_id>/`.
+
+- `media/` holds the copied originals. Files are named `<sha256[:16]>_<original filename>`, so duplicate basenames from different cameras cannot collide.
+- `import_manifest.json` records the Resolve project name, each copied source (video id, sha256, size, NAS path), and each clip selection already added to Resolve.
+
+Rules:
+
+- A source counts as downloaded only if the manifest lists it **and** the local file size matches. A file with no manifest entry is copied again.
+- Each copy goes to `.partial`, is size-checked, then read back and hashed against the database sha256 before it is renamed into place. A failed copy leaves no partial file.
+- Clip selections recorded in the manifest are never added again. Repeat runs add only missing bins and clips.
+- Resolve project name is `"<title> [VRBE <id>]"`. The importer finds an existing Resolve project by the `[VRBE <id>]` tag, not by exact name. Renaming the project in Resolve (keeping the tag) does not create a second one. Two projects with the same tag stop the import with exit 5. Projects without the tag are never touched.
+- Keep `import_manifest.json` with the project folder. Without it, repeated runs can add duplicate subclips.
+
+Clips removed from VRBE are reported as notes and left untouched in Resolve. The importer never deletes clips, bins, timelines, or folders. It never calls `DeleteClips`, `DeleteTimelines`, `DeleteFolders`, `ImportProject`, or `RestoreProject`.
+
+If the tagged project is not open, the importer calls `LoadProject`, which switches the open Resolve project. Check the project name in Resolve before editing.
+
+Clips the user deletes inside Resolve are not re-added, because the manifest records them as imported. This is accepted for V1.
+
+## Timestamps
+
+Clip ranges are used exactly as VRBE stores them. Attached search-hit clips use the user-chosen `start_seconds`/`end_seconds`. Full-video B-roll clips use 0 to the video's duration. Still images have no range and are imported whole. The importer does not change the ranges.
+
+## NAS paths
+
+The API returns server paths such as `/mnt/nas/media/<rest>`. The importer maps them to Windows UNC paths: `\\192.168.1.3\media\media\<rest>` by default. This mapping is unverified on the laptop. If the share is mounted differently, set these keys in `resolve_import.local.json`:
+
+```json
+{
+  "nas_server_prefix": "/mnt/nas",
+  "nas_windows_root": "\\\\192.168.1.3\\media"
+}
+```
+
+The NAS share must be readable from the laptop with the user's Windows credentials. No credentials are stored by the importer.
+
+## Resolve behaviour to verify on the laptop
+
+These calls are implemented from the Resolve scripting reference but have not yet been run against a real Resolve Studio install:
+
+- `MediaPool.AddItemListToMediaPool` with `startFrame` / `endFrame`: whether `endFrame` is inclusive, and whether the full master is also placed in the current bin.
+- Whether `media` accepts a path string.
+- `MediaPoolItem.SetClipProperty("Clip Name", ...)` on subclips.
+- Image clips: `ImportMedia` of an image already in the pool, and whether the returned item lands in the scene bin (a warning is printed if it does not). VRBE's image duration is not carried over; Resolve uses its own still duration.
+- Python version compatibility with `fusionscript`.
+
+Until these are checked, treat Resolve results as unverified. The copy, verification, manifest, and preflight paths are covered by tests.
+
+## Tests
+
+From `apps/video_pipeline`:
+
+```
+python -m pytest test_resolve_import.py -q
+```
+
+The tests use a fake Resolve object and temporary folders. They do not need a NAS or a running Resolve.

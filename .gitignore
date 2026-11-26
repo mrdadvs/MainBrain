@@ -47,6 +47,8 @@ infra/openclaw/.env.*.local
 infra/openclaw/.env.videodb_*
 infra/openclaw/discord-config.patch.json5
 apps/video_pipeline/.env.mcp
+# Machine-specific DaVinci Resolve importer settings (local paths, API URL)
+apps/video_pipeline/resolve_import/resolve_import.local.json
 
 # Persistent runtime data
 data/

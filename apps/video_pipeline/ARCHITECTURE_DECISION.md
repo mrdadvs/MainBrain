@@ -30,6 +30,7 @@ Assignment rules:
 - Video assignment: `PUT /api/videos/{id}/project` assigns or unassigns a project. `GET /api/videos/{id}` returns `project_id` and `assigned_project_title`.
 - Search: `GET /api/vrbe/search` accepts a `project_id` filter. Each item includes `project_id` and `assigned_project_title`.
 - Projects: `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/{id}`.
+- Resolve export: `GET /api/projects/{id}/import-plan` is read-only. It returns ordered scenes, their clip selections (`start_seconds`/`end_seconds` as stored), and each source file once with NAS path, size, sha256, and fps. Used by the Windows importer in `resolve_import/`.
 - Scenes: `POST /api/projects/{id}/scenes`, `PATCH/DELETE /api/scenes/{id}`.
 - Scene clips: `POST /api/scenes/{id}/clips` attaches a clip. `DELETE /api/scene-clips/{id}` removes only the association.
 

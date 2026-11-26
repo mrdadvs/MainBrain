@@ -1,0 +1,309 @@
+"""Tests for the DaVinci Resolve importer: plan building, manifest state, copy verification and Resolve flow.
+
+Resolve itself is replaced by a small fake that records what would be added to the Media Pool.
+"""
+
+import hashlib
+import itertools
+
+import pytest
+
+from resolve_import.config import get_or_prompt, load_config
+from resolve_import.manifest import is_downloaded
+from resolve_import.plan import build_plan, build_preflight, nas_windows_path, resolve_project_name
+from resolve_import.resolve_build import ResolveImportError, import_plan_into_resolve
+from resolve_import.transfer import TransferError, copy_verified
+
+PREFIX = "/mnt/nas"
+WINDOWS_ROOT = r"\\192.168.1.3\media"
+
+
+def _raw_payload():
+    """Two scenes; scene 1 and scene 2 both use video 1, and scene 2 also has an image."""
+    return {
+        "project": {"id": 3, "title": "Demo", "description": ""},
+        "sources": [
+            {"video_id": 1, "media_type": "video", "filename": "GX010001.MP4", "size_bytes": 100,
+             "sha256": "a" * 64, "fps": 25.0, "nas_path": "/mnt/nas/media/a/GX010001.MP4"},
+            {"video_id": 2, "media_type": "image", "filename": "still.jpg", "size_bytes": 10,
+             "sha256": "b" * 64, "fps": None, "nas_path": "/mnt/nas/media/still.jpg"},
+        ],
+        "scenes": [
+            {"id": 1, "title": "Opening", "clips": [
+                {"id": 10, "video_id": 1, "start_seconds": 1.03, "end_seconds": 2.52},
+            ]},
+            {"id": 2, "title": "Ending", "clips": [
+                {"id": 11, "video_id": 1, "start_seconds": 4.0, "end_seconds": 6.0},
+                {"id": 12, "video_id": 2, "start_seconds": None, "end_seconds": None},
+            ]},
+        ],
+    }
+
+
+def _plan(raw=None):
+    return build_plan(raw or _raw_payload(), server_prefix=PREFIX, windows_root=WINDOWS_ROOT)
+
+
+def test_build_plan_dedupes_sources_and_converts_frames():
+    raw = _raw_payload()
+    raw["sources"].append({"video_id": 3, "media_type": "video", "filename": "notes.gif", "size_bytes": 5,
+                           "sha256": "c" * 64, "fps": 25.0, "nas_path": "/mnt/nas/media/notes.gif"})
+    raw["scenes"][1]["clips"].append({"id": 13, "video_id": 3, "start_seconds": 0.0, "end_seconds": 1.0})
+
+    plan = _plan(raw)
+
+    assert [len(scene.clips) for scene in plan.scenes] == [1, 2]
+    assert sorted(plan.sources) == [1, 2]  # video 1 is referenced twice but listed once
+    first, second, image = plan.scenes[0].clips[0], plan.scenes[1].clips[0], plan.scenes[1].clips[1]
+    assert (first.start_frame, first.end_frame) == (26, 63)  # 1.03 s and 2.52 s at 25 fps, rounded
+    assert (second.start_frame, second.end_frame) == (100, 150)
+    assert image.start_frame is None and image.end_frame is None
+    assert plan.sources[1].nas_windows_path == r"\\192.168.1.3\media\media\a\GX010001.MP4"
+    assert any("notes.gif" in warning for warning in plan.warnings)
+
+
+def test_nas_path_outside_mount_is_rejected():
+    with pytest.raises(ValueError):
+        nas_windows_path("/mnt/other/clip.mp4", PREFIX, WINDOWS_ROOT)
+
+
+def test_preflight_counts_only_files_recorded_in_manifest(tmp_path):
+    plan = _plan()
+    media = tmp_path / "media"
+    media.mkdir()
+    name = plan.sources[1].local_name
+    (media / name).write_bytes(b"x" * 100)
+    manifest = {"sources": {}, "clips": {}}
+    assert not is_downloaded(media, plan.sources[1], manifest)  # present on disk but never recorded
+
+    manifest["sources"][name] = {}
+    already = {src.local_name for src in plan.sources.values() if is_downloaded(media, src, manifest)}
+    preflight = build_preflight(plan, media, already, free_bytes=10**9)
+
+    assert (preflight.unique_source_count, preflight.clip_count) == (2, 3)
+    assert (preflight.total_bytes, preflight.already_local_bytes, preflight.transfer_bytes) == (110, 100, 10)
+
+
+def test_copy_verified_publishes_only_matching_hash(tmp_path):
+    source = tmp_path / "src.mp4"
+    source.write_bytes(b"abc")
+    target = tmp_path / "dest" / "file.mp4"
+
+    with pytest.raises(TransferError):
+        copy_verified(source, target, size_bytes=3, sha256="0" * 64)
+    assert not target.exists()
+    assert not target.with_name("file.mp4.partial").exists()
+
+    copy_verified(source, target, size_bytes=3, sha256=hashlib.sha256(b"abc").hexdigest())
+    assert target.read_bytes() == b"abc"
+
+
+def test_get_or_prompt_asks_once_and_remembers(tmp_path):
+    path = tmp_path / "config.json"
+    answers = iter(["http://192.168.1.10:8502"])
+
+    first = get_or_prompt({}, "api_url", "URL: ", ask=lambda _: next(answers), path=path)
+    second = get_or_prompt(load_config(path), "api_url", "URL: ", ask=lambda _: pytest.fail("asked again"), path=path)
+
+    assert first == second == "http://192.168.1.10:8502"
+
+
+class FakeItem:
+    _ids = itertools.count(1)
+
+    def __init__(self, media, **frames):
+        self.media = media
+        self.frames = frames
+        self.name = None
+        self.uid = f"item-{next(self._ids)}"
+
+    def GetUniqueId(self):
+        return self.uid
+
+    def SetClipProperty(self, key, value):
+        if key != "Clip Name":
+            return False
+        self.name = value
+        return True
+
+
+class FakeFolder:
+    def __init__(self, name):
+        self.name = name
+        self.subfolders = []
+        self.clips = []
+
+    def GetName(self):
+        return self.name
+
+    def GetSubFolderList(self):
+        return list(self.subfolders)
+
+    def GetClipList(self):
+        return list(self.clips)
+
+
+class FakeMediaPool:
+    def __init__(self):
+        self.root = FakeFolder("Master")
+        self.current = self.root
+
+    def GetRootFolder(self):
+        return self.root
+
+    def AddSubFolder(self, parent, name):
+        folder = FakeFolder(name)
+        parent.subfolders.append(folder)
+        return folder
+
+    def SetCurrentFolder(self, folder):
+        self.current = folder
+        return True
+
+    def ImportMedia(self, paths):
+        items = [FakeItem(path) for path in paths]
+        self.current.clips.extend(items)
+        return items
+
+    def AddItemListToMediaPool(self, infos):
+        items = [FakeItem(i["media"], start=i["startFrame"], end=i["endFrame"]) for i in infos]
+        self.current.clips.extend(items)
+        return items
+
+
+class FakeProject:
+    def __init__(self):
+        self.pool = FakeMediaPool()
+
+    def GetMediaPool(self):
+        return self.pool
+
+
+class FakeProjectManager:
+    def __init__(self):
+        self.projects = {}
+
+    def GetProjectListInCurrentFolder(self):
+        return list(self.projects)
+
+    def LoadProject(self, name):
+        return self.projects.get(name)
+
+    def CreateProject(self, name):
+        self.projects[name] = FakeProject()
+        return self.projects[name]
+
+
+class FakeResolve:
+    def __init__(self):
+        self.manager = FakeProjectManager()
+
+    def GetProjectManager(self):
+        return self.manager
+
+
+def _new_manifest():
+    return {"version": 1, "project_id": 3, "resolve_project": None, "sources": {}, "clips": {}}
+
+
+def _write_media(plan, media_dir):
+    media_dir.mkdir(parents=True, exist_ok=True)
+    for src in plan.sources.values():
+        (media_dir / src.local_name).write_bytes(b"x")
+
+
+def test_repeat_import_adds_each_clip_selection_once(tmp_path):
+    plan = _plan()
+    media = tmp_path / "media"
+    _write_media(plan, media)
+    manifest = _new_manifest()
+    resolve = FakeResolve()
+
+    first = import_plan_into_resolve(resolve, plan, media, manifest, save=lambda: None)
+
+    assert (first.bins_created, first.clips_added) == (2, 3)
+    project = resolve.manager.projects[resolve_project_name(plan)]
+    bins = {folder.name: folder for folder in project.pool.root.subfolders}
+    assert [clip.name for clip in bins["01 Opening"].clips] == ["S01-C01 GX010001"]
+    assert [(clip.frames["start"], clip.frames["end"]) for clip in bins["02 Ending"].clips[:1]] == [(100, 150)]
+
+    second = import_plan_into_resolve(resolve, plan, media, manifest, save=lambda: None)
+
+    assert (second.bins_created, second.clips_added) == (0, 0)
+    assert len(resolve.manager.projects) == 1
+    assert sum(len(folder.clips) for folder in project.pool.root.subfolders) == 3
+
+
+def test_missing_media_stops_before_creating_resolve_project(tmp_path):
+    plan = _plan()
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / plan.sources[1].local_name).write_bytes(b"x")  # the still image is not copied
+    resolve = FakeResolve()
+
+    with pytest.raises(ResolveImportError, match="Local media is missing"):
+        import_plan_into_resolve(resolve, plan, media, _new_manifest(), save=lambda: None)
+
+    assert resolve.manager.projects == {}
+
+
+def test_renamed_tagged_project_is_reused_not_duplicated(tmp_path):
+    plan = _plan()
+    media = tmp_path / "media"
+    _write_media(plan, media)
+    resolve = FakeResolve()
+    resolve.manager.projects["Renamed in Resolve [VRBE 3]"] = FakeProject()
+    manifest = _new_manifest()
+
+    import_plan_into_resolve(resolve, plan, media, manifest, save=lambda: None)
+
+    assert list(resolve.manager.projects) == ["Renamed in Resolve [VRBE 3]"]
+    assert manifest["resolve_project"] == "Renamed in Resolve [VRBE 3]"
+    assert [folder.name for folder in resolve.manager.projects["Renamed in Resolve [VRBE 3]"].pool.root.subfolders] == [
+        "01 Opening", "02 Ending",
+    ]
+
+
+def test_untagged_or_similar_id_projects_are_left_alone(tmp_path):
+    plan = _plan()
+    media = tmp_path / "media"
+    _write_media(plan, media)
+    resolve = FakeResolve()
+    resolve.manager.projects["Demo"] = FakeProject()
+    resolve.manager.projects["Demo [VRBE 30]"] = FakeProject()
+
+    import_plan_into_resolve(resolve, plan, media, _new_manifest(), save=lambda: None)
+
+    assert resolve.manager.projects["Demo"].pool.root.subfolders == []
+    assert resolve.manager.projects["Demo [VRBE 30]"].pool.root.subfolders == []
+    assert "Demo [VRBE 3]" in resolve.manager.projects
+
+
+def test_two_projects_with_the_same_tag_stop_before_import(tmp_path):
+    plan = _plan()
+    media = tmp_path / "media"
+    _write_media(plan, media)
+    resolve = FakeResolve()
+    resolve.manager.projects["Demo [VRBE 3]"] = FakeProject()
+    resolve.manager.projects["Demo copy [VRBE 3]"] = FakeProject()
+
+    with pytest.raises(ResolveImportError, match="More than one Resolve project is tagged"):
+        import_plan_into_resolve(resolve, plan, media, _new_manifest(), save=lambda: None)
+
+    assert resolve.manager.projects["Demo [VRBE 3]"].pool.root.subfolders == []
+
+
+def test_still_image_is_imported_whole_into_its_scene_bin(tmp_path):
+    plan = _plan()
+    media = tmp_path / "media"
+    _write_media(plan, media)
+    resolve = FakeResolve()
+
+    result = import_plan_into_resolve(resolve, plan, media, _new_manifest(), save=lambda: None)
+
+    project = resolve.manager.projects[resolve_project_name(plan)]
+    ending = next(folder for folder in project.pool.root.subfolders if folder.name == "02 Ending")
+    still = next(clip for clip in ending.clips if clip.media == str(media / plan.sources[2].local_name))
+    assert still.frames == {}  # ImportMedia path: no start/end range
+    assert still.name == plan.scenes[1].clips[1].name
+    assert result.warnings == []
