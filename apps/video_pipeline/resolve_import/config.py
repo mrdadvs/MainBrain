@@ -8,9 +8,9 @@ from typing import Callable
 
 CONFIG_PATH = Path(__file__).with_name("resolve_import.local.json")
 
-# Server path /mnt/nas/media/<rest> is the share path media/<rest> on \\192.168.1.3\media.
+# Server path /mnt/nas/media/<rest> is the share path media/<rest> on \\mdv_data\media (verified on the laptop).
 DEFAULT_NAS_SERVER_PREFIX = "/mnt/nas"
-DEFAULT_NAS_WINDOWS_ROOT = r"\\192.168.1.3\media"
+DEFAULT_NAS_WINDOWS_ROOT = r"\\mdv_data\media"
 
 
 def load_config(path: Path = CONFIG_PATH) -> dict:

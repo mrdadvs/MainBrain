@@ -144,6 +144,8 @@ class FakeFolder:
 
 
 class FakeMediaPool:
+    """MediaPool owns bins, the current folder and ImportMedia (stills), as in Resolve."""
+
     def __init__(self):
         self.root = FakeFolder("Master")
         self.current = self.root
@@ -165,9 +167,17 @@ class FakeMediaPool:
         self.current.clips.extend(items)
         return items
 
+
+class FakeMediaStorage:
+    """MediaStorage owns AddItemListToMediaPool (ranged clips). It places items into the open project's current bin."""
+
+    def __init__(self, manager):
+        self.manager = manager
+
     def AddItemListToMediaPool(self, infos):
+        pool = self.manager.GetCurrentProject().GetMediaPool()
         items = [FakeItem(i["media"], start=i["startFrame"], end=i["endFrame"]) for i in infos]
-        self.current.clips.extend(items)
+        pool.current.clips.extend(items)
         return items
 
 
@@ -182,16 +192,22 @@ class FakeProject:
 class FakeProjectManager:
     def __init__(self):
         self.projects = {}
+        self.opened = None
 
     def GetProjectListInCurrentFolder(self):
         return list(self.projects)
 
     def LoadProject(self, name):
-        return self.projects.get(name)
+        self.opened = self.projects.get(name)
+        return self.opened
 
     def CreateProject(self, name):
         self.projects[name] = FakeProject()
-        return self.projects[name]
+        self.opened = self.projects[name]
+        return self.opened
+
+    def GetCurrentProject(self):
+        return self.opened
 
 
 class FakeResolve:
@@ -200,6 +216,9 @@ class FakeResolve:
 
     def GetProjectManager(self):
         return self.manager
+
+    def GetMediaStorage(self):
+        return FakeMediaStorage(self.manager)
 
 
 def _new_manifest():
@@ -307,3 +326,32 @@ def test_still_image_is_imported_whole_into_its_scene_bin(tmp_path):
     assert still.frames == {}  # ImportMedia path: no start/end range
     assert still.name == plan.scenes[1].clips[1].name
     assert result.warnings == []
+
+
+def test_scripting_error_is_reported_and_rerun_resumes_without_duplicates(tmp_path, monkeypatch):
+    plan = _plan()
+    media = tmp_path / "media"
+    _write_media(plan, media)
+    resolve = FakeResolve()
+    manifest = _new_manifest()
+    original = FakeMediaStorage.AddItemListToMediaPool
+    calls = []
+
+    def flaky(self, infos):
+        calls.append(infos)
+        if len(calls) == 2:
+            raise RuntimeError("Resolve busy")
+        return original(self, infos)
+
+    monkeypatch.setattr(FakeMediaStorage, "AddItemListToMediaPool", flaky)
+    with pytest.raises(ResolveImportError, match="Resolve scripting error: Resolve busy"):
+        import_plan_into_resolve(resolve, plan, media, manifest, save=lambda: None)
+    assert len(manifest["clips"]) == 1  # the first selection was recorded before the failure
+
+    monkeypatch.setattr(FakeMediaStorage, "AddItemListToMediaPool", original)
+    second = import_plan_into_resolve(resolve, plan, media, manifest, save=lambda: None)
+
+    assert (second.bins_created, second.clips_added) == (0, 2)
+    assert len(resolve.manager.projects) == 1
+    project = resolve.manager.projects[resolve_project_name(plan)]
+    assert sum(len(folder.clips) for folder in project.pool.root.subfolders) == 3

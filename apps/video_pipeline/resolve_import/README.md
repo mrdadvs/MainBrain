@@ -27,7 +27,7 @@ The importer lives in `C:\Dev\MainBrain\apps\video_pipeline\resolve_import`. Its
 
 ### 2. Install Python
 
-Install 64-bit Python 3.7 or newer from python.org. Tick "Add python.exe to PATH". The importer needs 3.7+ because it uses `dataclasses` and postponed annotations. Blackmagic's scripting README lists Python 3.6+ 64-bit, but this exact Resolve build has not been checked against the Python version chosen here. The first check in step 4 proves it.
+Install 64-bit Python 3.14.5. This version is verified against DaVinci Resolve Studio 21.2.0.6 on the laptop. Tick "Add python.exe to PATH". The importer uses only the standard library.
 
 No pip packages are needed. The importer uses only the standard library.
 
@@ -52,23 +52,23 @@ Expected: the product name, version, and the open project's name. A `None` resul
 
 ### 5. Verify NAS connectivity and path mapping
 
-The API returns NAS paths like `/mnt/nas/media/gopro/GX011145.MP4`. The importer maps those to `\\192.168.1.3\media\media\gopro\GX011145.MP4`. Check the mapping by hand first:
+The API returns NAS paths like `/mnt/nas/media/gopro/GX011145.MP4`. The NAS is reachable on the laptop as `\\mdv_data\media` (verified), so the importer maps those to `\\mdv_data\media\media\gopro\GX011145.MP4`. Check the mapping by hand first:
 
 ```powershell
-Test-Path "\\192.168.1.3\media\media"
-Test-Path "\\192.168.1.3\media\media\gopro\GX011145.MP4"
-Get-Item "\\192.168.1.3\media\media\gopro\GX011145.MP4" | Select-Object Name, Length
+Test-Path "\\mdv_data\media\media"
+Test-Path "\\mdv_data\media\media\gopro\GX011145.MP4"
+Get-Item "\\mdv_data\media\media\gopro\GX011145.MP4" | Select-Object Name, Length
 net use
 ```
 
-`GX011145.MP4` is a project 3 source of 224,888,592 bytes. Both `Test-Path` calls must return `True`, and the `Length` must match. If the share needs credentials, run `net use \\192.168.1.3\media /user:<NAS user>` first. The importer stores no credentials.
+`GX011145.MP4` is a project 3 source of 224,888,592 bytes. Both `Test-Path` calls must return `True`, and the `Length` must match. If the share needs credentials, run `net use \\mdv_data\media /user:<NAS user>` first. The importer stores no credentials.
 
 If the share mounts at a different path, create `C:\Dev\MainBrain\apps\video_pipeline\resolve_import\resolve_import.local.json` with the matching keys (it is Git-ignored):
 
 ```json
 {
   "nas_server_prefix": "/mnt/nas",
-  "nas_windows_root": "\\\\192.168.1.3\\media"
+  "nas_windows_root": "\\\\mdv_data\\media"
 }
 ```
 
@@ -157,28 +157,31 @@ Clip ranges are used exactly as VRBE stores them. Attached search-hit clips use 
 
 ## NAS paths
 
-The API returns server paths such as `/mnt/nas/media/<rest>`. The importer maps them to Windows UNC paths: `\\192.168.1.3\media\media\<rest>` by default. This mapping is unverified on the laptop. If the share is mounted differently, set these keys in `resolve_import.local.json`:
+The API returns server paths such as `/mnt/nas/media/<rest>`. The importer maps them to Windows UNC paths: `\\mdv_data\media\media\<rest>` by default (the NAS hostname verified on the laptop). If the share is mounted differently, set these keys in `resolve_import.local.json`:
 
 ```json
 {
   "nas_server_prefix": "/mnt/nas",
-  "nas_windows_root": "\\\\192.168.1.3\\media"
+  "nas_windows_root": "\\\\mdv_data\\media"
 }
 ```
 
 The NAS share must be readable from the laptop with the user's Windows credentials. No credentials are stored by the importer.
 
-## Resolve behaviour to verify on the laptop
+## Resolve behaviour
 
-These calls are implemented from the Resolve scripting reference but have not yet been run against a real Resolve Studio install:
+Object ownership follows the Resolve scripting reference:
 
-- `MediaPool.AddItemListToMediaPool` with `startFrame` / `endFrame`: whether `endFrame` is inclusive, and whether the full master is also placed in the current bin.
-- Whether `media` accepts a path string.
+- `resolve.GetMediaStorage()` returns MediaStorage. `MediaStorage.AddItemListToMediaPool` adds video clip selections with `startFrame` / `endFrame`.
+- `project.GetMediaPool()` returns MediaPool. It creates scene bins, sets the current bin, and runs `ImportMedia` for still images.
+
+These still need checking on the laptop:
+
+- Whether `endFrame` is inclusive, and whether the full master is also placed in the current bin.
 - `MediaPoolItem.SetClipProperty("Clip Name", ...)` on subclips.
-- Image clips: `ImportMedia` of an image already in the pool, and whether the returned item lands in the scene bin (a warning is printed if it does not). VRBE's image duration is not carried over; Resolve uses its own still duration.
-- Python version compatibility with `fusionscript`.
+- Image clips: whether the returned item lands in the scene bin (a warning is printed if it does not). VRBE's image duration is not carried over; Resolve uses its own still duration.
 
-Until these are checked, treat Resolve results as unverified. The copy, verification, manifest, and preflight paths are covered by tests.
+Resolve scripting errors stop the run with exit code 5. Copied media and `import_manifest.json` are kept, and each clip selection is saved as soon as Resolve returns it. Fix the problem and rerun the same command. The rerun reuses the tagged project and existing bins, and skips clip selections already in the manifest.
 
 ## Tests
 

@@ -43,7 +43,10 @@ def connect_resolve(scripting_dir: Path | None = None):
         import DaVinciResolveScript
     except ImportError as exc:
         raise ResolveImportError(f"Could not load the Resolve scripting module: {exc}") from exc
-    resolve = DaVinciResolveScript.scriptapp("Resolve")
+    try:
+        resolve = DaVinciResolveScript.scriptapp("Resolve")
+    except Exception as exc:
+        raise ResolveImportError(f"Resolve scripting connection failed: {exc}") from exc
     if resolve is None:
         raise ResolveImportError(
             "Resolve is not running, or external scripting is disabled "
@@ -84,32 +87,23 @@ def _folder_contains(folder, item) -> bool:
     return any(clip.GetUniqueId() == target for clip in folder.GetClipList() or [])
 
 
-def _add_clip(media_pool, folder, scene: SceneBin, clip: ClipItem, path: Path, manifest: dict, result: BuildResult) -> None:
+def _place_clip(media_pool, media_storage, clip: ClipItem, path: Path) -> list:
+    """Add one clip selection to the current bin and return the new Media Pool items.
+
+    Still images use MediaPool.ImportMedia. Video ranges use MediaStorage.AddItemListToMediaPool,
+    the only call that accepts startFrame/endFrame.
+    """
     if clip.start_frame is None:
-        items = media_pool.ImportMedia([str(path)])
-    else:
-        items = media_pool.AddItemListToMediaPool(
-            [{"media": str(path), "startFrame": clip.start_frame, "endFrame": clip.end_frame}]
-        )
-    if not items:
-        raise ResolveImportError(f"Resolve did not create a media pool item for {clip.name}")
-    item = items[0]
-    if not item.SetClipProperty("Clip Name", clip.name):
-        result.warnings.append(f"Could not rename {clip.name}; it keeps Resolve's default name")
-    if clip.start_frame is None and not _folder_contains(folder, item):
-        result.warnings.append(f"{clip.name}: Resolve did not place the image in {scene.bin_name}; check it manually")
-    manifest["clips"][str(clip.clip_id)] = {
-        "bin": scene.bin_name,
-        "name": clip.name,
-        "resolve_item_id": item.GetUniqueId(),
-    }
-    result.clips_added += 1
+        return media_pool.ImportMedia([str(path)])
+    info = {"media": str(path), "startFrame": clip.start_frame, "endFrame": clip.end_frame}
+    return media_storage.AddItemListToMediaPool([info])
 
 
 def import_plan_into_resolve(resolve, plan: ImportPlan, media_dir: Path, manifest: dict, save) -> BuildResult:
     """Add missing bins and clip selections. Clips already in the manifest are skipped.
 
-    `save` is called after each change so an interrupted run resumes without duplicates.
+    `save` is called as soon as Resolve returns each new item, so an interrupted run resumes without duplicates.
+    Any scripting exception is reported as ResolveImportError; copied media and the manifest are kept.
     """
     pending = pending_clips(plan, manifest)
     for _, clip in pending:
@@ -122,20 +116,41 @@ def import_plan_into_resolve(resolve, plan: ImportPlan, media_dir: Path, manifes
     save()
 
     result = BuildResult(project_name=name)
-    media_pool = project.GetMediaPool()
-    root = media_pool.GetRootFolder()
-    for scene in plan.scenes:
-        folder = _find_bin(root, scene.bin_name)
-        if folder is None:
-            folder = media_pool.AddSubFolder(root, scene.bin_name)
-            if not folder:
-                raise ResolveImportError(f"Could not create bin {scene.bin_name}")
-            result.bins_created += 1
-        media_pool.SetCurrentFolder(folder)
-        for clip in scene.clips:
-            if str(clip.clip_id) in manifest["clips"]:
-                continue
-            path = media_dir / plan.sources[clip.video_id].local_name
-            _add_clip(media_pool, folder, scene, clip, path, manifest, result)
-            save()
+    try:
+        media_pool = project.GetMediaPool()
+        media_storage = resolve.GetMediaStorage()
+        if media_storage is None:
+            raise ResolveImportError("Resolve returned no Media Storage object")
+        root = media_pool.GetRootFolder()
+        for scene in plan.scenes:
+            folder = _find_bin(root, scene.bin_name)
+            if folder is None:
+                folder = media_pool.AddSubFolder(root, scene.bin_name)
+                if not folder:
+                    raise ResolveImportError(f"Could not create bin {scene.bin_name}")
+                result.bins_created += 1
+            media_pool.SetCurrentFolder(folder)
+            for clip in scene.clips:
+                if str(clip.clip_id) in manifest["clips"]:
+                    continue
+                path = media_dir / plan.sources[clip.video_id].local_name
+                items = _place_clip(media_pool, media_storage, clip, path)
+                if not items:
+                    raise ResolveImportError(f"Resolve did not create a media pool item for {clip.name}")
+                item = items[0]
+                manifest["clips"][str(clip.clip_id)] = {
+                    "bin": scene.bin_name,
+                    "name": clip.name,
+                    "resolve_item_id": item.GetUniqueId(),
+                }
+                save()
+                result.clips_added += 1
+                if not item.SetClipProperty("Clip Name", clip.name):
+                    result.warnings.append(f"Could not rename {clip.name}; it keeps Resolve's default name")
+                if clip.start_frame is None and not _folder_contains(folder, item):
+                    result.warnings.append(f"{clip.name}: Resolve did not place the image in {scene.bin_name}; check it manually")
+    except ResolveImportError:
+        raise
+    except Exception as exc:
+        raise ResolveImportError(f"Resolve scripting error: {exc}") from exc
     return result
