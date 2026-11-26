@@ -95,6 +95,8 @@ Destination defaults (the Add to Scene project; it does not change any video's a
 
 Add to Scene (bulk): adds every selected video to the destination scene. Without both a project and a scene it shows "Must select project/scene first." It calls `POST /api/scenes/{id}/clips/bulk` with `{"video_ids": [...]}`, in the selection order (for a Shift range, the displayed order). Each video is added as a full-video association: `start_s: 0`, `end_s` = `duration_s`, `clip_type: "B-roll"`, empty note, appended after the scene's last clip. Videos already fully present in the scene are skipped. Trimmed segments of the same video do not block the full-video add. Videos with a missing ID or an invalid `duration_s` are reported under `failed`. The result is a summary such as "8 added, 2 already in scene." The request is transactional, so the added rows commit together. Adding a video never changes its assigned project.
 
+Transcript search "Add to scene" uses the same bulk endpoint with one video. It adds the whole source video, not the search-hit time range. Search-hit timestamps are display and preview context only and are never stored as clip boundaries. If the video is already in the scene as a full-length clip, the viewer shows "This video is already in the scene as a full-length clip."
+
 Per-card `+`: adds that one video to the destination scene with the same defaults and duplicate prevention. It does not change the multi-selection and does not start playback.
 
 Per-card `-`: is disabled when the video is not used in the destination scene. If the video has several associations in that scene, a chooser lists each one's start and end time. A removal requires an inline confirmation, then calls `DELETE /api/scene-clips/{id}`. It removes only that association. The video and its media are never deleted, and associations in other scenes or projects are untouched.
@@ -116,7 +118,7 @@ Project assignment (PostgreSQL `videos.project_id` is authoritative; `videos.pro
 - `GET /api/videos/{video_id}/usage` returns the assigned project plus `usages`: each scene clip that uses the video, with `project_id`, `project_title`, `scene_id`, `scene_title`, `scene_clip_id`, `start_s`, and `end_s`. Returns 404 for a missing video.
 
 Scene membership (used by Add to Scene):
-- `POST /api/scenes/{scene_id}/clips` adds one clip with caller-supplied `start_s`/`end_s`. It returns 404 for a missing scene or video and 400 for an invalid `clip_type`. The VRBE UI uses the bulk endpoint for full-video adds.
+- `POST /api/scenes/{scene_id}/clips` adds one clip with caller-supplied `start_s`/`end_s`. It returns 404 for a missing scene or video and 400 for an invalid `clip_type`. A request for the whole video (or a still image) returns 409 if that video is already in the scene as a full-length clip. Trimmed clips are never blocked. The VRBE UI uses the bulk endpoint for full-video adds.
 - `POST /api/scenes/{scene_id}/clips/bulk` with `{"video_ids": [...]}` returns `{scene_id, added, already_present, failed}`. A missing or invalid video appears under `failed` with a reason, and the other videos still succeed. It returns 404 for a missing scene and 400 for an empty list.
 
 ## Project Design

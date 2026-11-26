@@ -126,6 +126,9 @@ class FakeItem:
         self.name = value
         return True
 
+    def GetClipProperty(self, key):
+        return self.name if key == "Clip Name" else None
+
 
 class FakeFolder:
     def __init__(self, name):
@@ -326,6 +329,23 @@ def test_still_image_is_imported_whole_into_its_scene_bin(tmp_path):
     assert still.frames == {}  # ImportMedia path: no start/end range
     assert still.name == plan.scenes[1].clips[1].name
     assert result.warnings == []
+
+
+def test_rename_is_verified_by_readback_not_by_return_value(tmp_path, monkeypatch):
+    plan = _plan()
+    media = tmp_path / "media"
+    _write_media(plan, media)
+
+    def applies_name_but_returns_none(self, key, value):
+        self.name = value
+
+    monkeypatch.setattr(FakeItem, "SetClipProperty", applies_name_but_returns_none)
+    result = import_plan_into_resolve(FakeResolve(), plan, media, _new_manifest(), save=lambda: None)
+    assert result.warnings == []
+
+    monkeypatch.setattr(FakeItem, "SetClipProperty", lambda self, key, value: True)
+    result = import_plan_into_resolve(FakeResolve(), plan, media, _new_manifest(), save=lambda: None)
+    assert len([w for w in result.warnings if "Could not rename" in w]) == result.clips_added == 3
 
 
 def test_scripting_error_is_reported_and_rerun_resumes_without_duplicates(tmp_path, monkeypatch):

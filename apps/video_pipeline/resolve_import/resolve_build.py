@@ -145,7 +145,9 @@ def import_plan_into_resolve(resolve, plan: ImportPlan, media_dir: Path, manifes
                 }
                 save()
                 result.clips_added += 1
-                if not item.SetClipProperty("Clip Name", clip.name):
+                item.SetClipProperty("Clip Name", clip.name)
+                # SetClipProperty's return value is not a reliable success signal, so verify by reading the name back.
+                if item.GetClipProperty("Clip Name") != clip.name:
                     result.warnings.append(f"Could not rename {clip.name}; it keeps Resolve's default name")
                 if clip.start_frame is None and not _folder_contains(folder, item):
                     result.warnings.append(f"{clip.name}: Resolve did not place the image in {scene.bin_name}; check it manually")

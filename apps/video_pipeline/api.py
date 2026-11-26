@@ -1096,7 +1096,7 @@ def attach_clip(scene_id: int, body: ClipAttach):
         if not exists:
             raise HTTPException(status_code=404, detail="Scene not found")
         video = db.execute(text(
-            "SELECT sha256, media_type, thumbnail_path FROM videos WHERE id = :id"
+            "SELECT sha256, media_type, thumbnail_path, duration_s FROM videos WHERE id = :id"
         ), {"id": body.video_id}).mappings().first()
         if video is None:
             raise HTTPException(status_code=404, detail="Video not found")
@@ -1104,6 +1104,13 @@ def attach_clip(scene_id: int, body: ClipAttach):
         is_image = video["media_type"] == MEDIA_TYPE_IMAGE
         start_s = 0.0 if is_image else body.start_s
         end_s = _image_clip_end(body.end_s) if is_image else body.end_s
+
+        if is_image or _is_full_clip(start_s, end_s, video["duration_s"]):
+            existing = db.execute(text("""
+                SELECT start_s, end_s FROM scene_clips WHERE scene_id = :sid AND video_id = :vid
+            """), {"sid": scene_id, "vid": body.video_id}).mappings().all()
+            if any(is_image or _is_full_clip(r["start_s"], r["end_s"], video["duration_s"]) for r in existing):
+                raise HTTPException(status_code=409, detail="Video is already in this scene as a full-length clip")
 
         max_order = db.execute(text("""
             SELECT COALESCE(MAX(sort_order), -1) FROM scene_clips WHERE scene_id = :sid

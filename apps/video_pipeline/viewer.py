@@ -178,19 +178,25 @@ def api_create_project(title: str, description: str = "") -> int | None:
         return None
 
 
-def api_attach_clip(scene_id: int, video_id: int, start_s: float, end_s: float,
-                    clip_type: str = "B-roll") -> bool:
+def api_add_full_video(scene_id: int, video_id: int) -> bool:
+    """Add the whole source video to a scene, the same as manual B-roll assignment."""
     try:
         r = requests.post(
-            f"{API_BASE}/api/scenes/{scene_id}/clips",
-            json={"video_id": video_id, "start_s": start_s,
-                  "end_s": end_s, "clip_type": clip_type},
+            f"{API_BASE}/api/scenes/{scene_id}/clips/bulk",
+            json={"video_ids": [video_id]},
             timeout=5,
         )
         r.raise_for_status()
+        body = r.json()
+        if body["failed"]:
+            st.error(f"Could not add video: {body['failed'][0]['reason']}")
+            return False
+        if body["already_present"]:
+            st.info("This video is already in the scene as a full-length clip.")
+            return False
         return True
     except Exception as e:
-        st.error(f"Failed to attach clip: {e}")
+        st.error(f"Failed to add video: {e}")
         return False
 
 
@@ -353,8 +359,7 @@ with search_col:
                     if st.button(add_label,
                                  key=f"add_{hit.video_id}_{i}_{int(hit.start_s*100)}",
                                  disabled=not scene_active):
-                        if api_attach_clip(ss["scene_id"], int(hit.video_id),
-                                           float(hit.start_s), float(hit.end_s)):
+                        if api_add_full_video(ss["scene_id"], int(hit.video_id)):
                             _refresh()
 
                 st.divider()

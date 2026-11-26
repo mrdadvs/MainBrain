@@ -544,6 +544,30 @@ def test_bulk_add_reports_photo_already_in_scene_as_duplicate(conn):
     assert count == 1
 
 
+def test_attach_rejects_second_full_length_clip_of_same_video_but_allows_trimmed_segments(conn):
+    scene_id = _make_scene(_make_project(conn, "Scene owner"), "Scene")
+    video = _make_video(conn)
+
+    api.attach_clip(scene_id, api.ClipAttach(video_id=video, start_s=2.0, end_s=3.0))  # trimmed segment
+    api.attach_clip(scene_id, api.ClipAttach(video_id=video, start_s=0.0, end_s=10.0))  # full video, allowed
+
+    with pytest.raises(HTTPException) as exc:
+        api.attach_clip(scene_id, api.ClipAttach(video_id=video, start_s=0.0, end_s=10.0))
+    assert exc.value.status_code == 409
+    count = conn.execute(text("SELECT count(*) FROM scene_clips WHERE scene_id = :s"), {"s": scene_id}).scalar()
+    assert count == 2
+
+
+def test_attach_rejects_second_copy_of_photo_in_same_scene(conn):
+    photo = _make_image(conn)
+    scene_id = _make_scene(_make_project(conn, "Photo scene"), "Scene")
+    api.attach_clip(scene_id, api.ClipAttach(video_id=photo, start_s=0.0, end_s=0.0))
+
+    with pytest.raises(HTTPException) as exc:
+        api.attach_clip(scene_id, api.ClipAttach(video_id=photo, start_s=0.0, end_s=0.0))
+    assert exc.value.status_code == 409
+
+
 def test_image_duration_edit_changes_only_photo_clips_and_rejects_bad_values(conn):
     photo = _make_image(conn)
     video_id = _make_video(conn)
