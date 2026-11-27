@@ -117,6 +117,32 @@ python -m resolve_import
 
 The GUI uses the same preflight, copy, manifest, and Resolve code as the command line. Resolve calls run on a worker thread so the window stays responsive. The CLI (`python -m resolve_import <project_id> ...`) is unchanged.
 
+## Resolve menu entry (Workspace → Scripts → MainBrain)
+
+Adds **Workspace → Scripts → MainBrain → Import VRBE Project** in DaVinci Resolve. It opens the same GUI as `python -m resolve_import`, in a separate process with no console window.
+
+Requirements: the MainBrain checkout at `C:\Dev\MainBrain`, with a virtual environment created in its root (`py -3.14 -m venv .venv`). The importer itself needs no pip packages, but the launcher uses `.venv\Scripts\pythonw.exe`.
+
+Install (from `C:\Dev\MainBrain\apps\video_pipeline`). It writes one generated script to `%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\Fusion\Scripts\Utility\MainBrain\Import VRBE Project.py`:
+
+```powershell
+py -3 -m resolve_import.install_resolve_menu install
+```
+
+Restart DaVinci Resolve afterwards, because Resolve scans the Scripts menu at startup. Re-run the install after moving the MainBrain folder or recreating `.venv`. Installing again is safe; it replaces the generated script.
+
+Uninstall. It removes only the generated script, and the `MainBrain` folder if that is left empty:
+
+```powershell
+py -3 -m resolve_import.install_resolve_menu uninstall
+```
+
+If the venv or repo is missing, the installer prints what to create and writes nothing. If the launcher runs and the venv or repo is missing, it shows a message box instead. A file already at that path that the installer did not create is never overwritten or removed.
+
+Keyboard shortcut: not verified for this Resolve version. Try Keyboard Customization (`Ctrl+Alt+K` on Windows), search for "Import VRBE Project", and assign a key if it appears. If it does not, use the menu entry.
+
+The launcher does not replace the Resolve scripting setup in step 3. The importer still needs external scripting set to `Local` and a project open for the Resolve step.
+
 ## Usage
 
 ```

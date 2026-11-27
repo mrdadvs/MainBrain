@@ -5,12 +5,16 @@ Resolve itself is replaced by a small fake that records what would be added to t
 
 import hashlib
 import itertools
+import subprocess
+import sys
+import time
 from dataclasses import replace
 
 import pytest
 
 from resolve_import.__main__ import wants_gui
 from resolve_import.config import get_or_prompt, load_config, remembered_settings, save_config, update_config
+from resolve_import.install_resolve_menu import LAUNCHER_TEMPLATE, InstallError, install, uninstall
 from resolve_import.manifest import is_downloaded, load_manifest
 from resolve_import.plan import build_plan, build_preflight, nas_windows_path, resolve_project_name
 from resolve_import.resolve_build import ResolveImportError, import_plan_into_resolve
@@ -484,3 +488,81 @@ def test_preview_is_stale_when_transfer_or_clip_selection_changes(tmp_path):
     assert preview_still_valid(shown, replace(shown))
     assert not preview_still_valid(shown, replace(shown, pending=shown.pending[:-1]))
     assert not preview_still_valid(shown, replace(shown, missing=shown.missing[:1]))
+
+
+def _fake_repo(tmp_path, with_pythonw=True, record_to=None):
+    """A MainBrain-shaped folder. The fake pythonw is a POSIX script that records its cwd and argv."""
+    root = tmp_path / "MainBrain"
+    (root / "apps" / "video_pipeline" / "resolve_import").mkdir(parents=True)
+    if with_pythonw:
+        pythonw = root / ".venv" / "Scripts" / "pythonw.exe"
+        pythonw.parent.mkdir(parents=True)
+        pythonw.write_text(f'#!/bin/sh\nprintf "%s\\n" "$(pwd -P)" "$@" > "{record_to}"\n', encoding="utf-8")
+        pythonw.chmod(0o755)
+    return root
+
+
+def test_menu_install_writes_launcher_for_repo_and_uninstall_removes_only_it(tmp_path):
+    root = _fake_repo(tmp_path)
+    scripts = tmp_path / "Utility"
+
+    target = install(root, scripts)
+    assert target == scripts / "MainBrain" / "Import VRBE Project.py"
+    assert f"REPO_ROOT = {str(root)!r}" in target.read_text(encoding="utf-8")
+    install(root, scripts)
+
+    assert uninstall(scripts).startswith("Removed")
+    assert not target.parent.exists()
+    assert uninstall(scripts).startswith("Nothing to remove")
+
+
+def test_menu_install_refuses_to_touch_a_foreign_script(tmp_path):
+    root = _fake_repo(tmp_path)
+    scripts = tmp_path / "Utility"
+    foreign = scripts / "MainBrain" / "Import VRBE Project.py"
+    foreign.parent.mkdir(parents=True)
+    foreign.write_text("print('mine')\n", encoding="utf-8")
+
+    with pytest.raises(InstallError, match="not created by this installer"):
+        install(root, scripts)
+    with pytest.raises(InstallError, match="not removed"):
+        uninstall(scripts)
+    assert foreign.read_text(encoding="utf-8") == "print('mine')\n"
+
+
+def test_menu_install_explains_missing_virtualenv(tmp_path):
+    root = _fake_repo(tmp_path, with_pythonw=False)
+    with pytest.raises(InstallError, match=r"py -3\.14 -m venv \.venv"):
+        install(root, tmp_path / "Utility")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake pythonw is a POSIX shell script")
+def test_generated_launcher_starts_pythonw_from_video_pipeline(tmp_path):
+    record = tmp_path / "launched.txt"
+    root = _fake_repo(tmp_path, record_to=record)
+    target = install(root, tmp_path / "Utility")
+
+    result = subprocess.run([sys.executable, str(target)], capture_output=True, text=True, timeout=30)
+
+    assert result.returncode == 0 and result.stderr == ""
+    deadline = time.monotonic() + 10
+    while not record.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert record.read_text(encoding="utf-8").splitlines() == [
+        str((root / "apps" / "video_pipeline").resolve()),
+        "-m",
+        "resolve_import",
+    ]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="on Windows the launcher shows a message box instead")
+def test_generated_launcher_reports_missing_virtualenv(tmp_path):
+    root = _fake_repo(tmp_path, with_pythonw=False)
+    target = tmp_path / "Utility" / "MainBrain" / "Import VRBE Project.py"
+    target.parent.mkdir(parents=True)
+    target.write_text(LAUNCHER_TEMPLATE.replace("__REPO_ROOT__", repr(str(root))), encoding="utf-8")
+
+    result = subprocess.run([sys.executable, str(target)], capture_output=True, text=True, timeout=30)
+
+    assert result.returncode == 0
+    assert "MainBrain Python environment was not found" in result.stderr
