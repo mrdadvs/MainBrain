@@ -43,13 +43,14 @@ class StudyTests(unittest.TestCase):
             self.assertEqual(invoke_mock.call_count,23)
             self.assertTrue(json.loads((p/"study_summary.json").read_text())["calibration"]["pass"])
     @patch("overnight_study.invoke")
-    def test_gate_blocks_expansion(self,invoke_mock):
+    def test_gate_flags_but_allows_expansion(self,invoke_mock):
         invoke_mock.return_value=(fake([marker("concept","00:56","chalk robot")]),{})
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)
             self.assertEqual(run(object(),p),1)
-            self.assertEqual(invoke_mock.call_count,13)
-            self.assertEqual(sum(r["status"]=="skipped" for r in json.loads((p/"run_summary.json").read_text())),10)
+            self.assertEqual(invoke_mock.call_count,23)
+            self.assertEqual(sum(r["status"]=="skipped" for r in json.loads((p/"run_summary.json").read_text())),0)
+            self.assertFalse(json.loads((p/"study_summary.json").read_text())["calibration"]["pass"])
     @patch("overnight_study.invoke")
     def test_quota_stops_first(self,invoke_mock):
         class Quota(Exception): code=429
