@@ -45,3 +45,13 @@ The same manual workflow now runs `measurement_cues.py`, which no longer sends a
 Hook events now use MM:SS clocks. Out-of-scope/invalid events are omitted and counted in diagnostics, retaining valid events but marking the result partial and the workflow non-passing. The prior pilot implementation and its results are preserved; the workflow outputs to a separate measurement_cues directory.
 
 Run locally: `python measurement_cues.py --dry-run`. The default calibration remains the same two videos, both profiles, two transcript trials. Compare against a matching independently acquired caption export before relying on exact word counts.
+
+## Targeted start-only retest (0.2.1)
+
+The cue-first expansion produced two repeatable raw transcript totals for every video, but the pool stick, unpickable lock and automatic hoop videos failed one or both interval quality screens. The isolated **YouTube Transcript Retest** manual workflow runs exactly these three videos, two start-only transcript trials each (six requests, 6,138 seconds of requested video span). It does not rerun hooks or other videos and has no configurable inputs.
+
+The requested response schema now excludes end timestamps altogether. The runner uses the existing source-time parser and validation, checks ordering, duplicates, playback bounds, implausible density and repeatability, and allocates the words in each cue to its source-start bin. Unlike interval-based allocation, no cue end or individual word times can be inferred. Start-only first-90-second density is therefore approximate and may shift around bin boundaries relative to the previous protocol. Preserve both protocols and treat comparisons as exploratory until independently validated against actual timed captions. Passing these checks is NOT verification of the model's transcription accuracy.
+
+Local dry run: `python measurement_cues.py --selection=batch:cue-retest --profile=transcript --repeat=2 --start-only --dry-run`.
+
+Outputs are isolated under data/measurement_starts; only derived JSON is uploaded, including rejected measurements for diagnosis. No API requests or raw transcript storage occur during offline tests. The existing Measurement & Hook Pilot workflow retains its original behavior.
