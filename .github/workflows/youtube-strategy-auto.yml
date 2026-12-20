@@ -57,9 +57,9 @@ jobs:
           if-no-files-found: error
   analysis:
     needs: guard
-    if: needs.guard.outputs.mode == 'storytelling-calibration' || needs.guard.outputs.mode == 'reclassify-saved'
+    if: needs.guard.outputs.mode == 'storytelling-calibration' || needs.guard.outputs.mode == 'reclassify-saved' || needs.guard.outputs.mode == 'overnight-study'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 80
     environment: YouTube Analysis
     defaults:
       run:
@@ -87,7 +87,7 @@ jobs:
           python automated_request.py dry-run
       - name: Execute approved bounded analysis
         id: study
-        timeout-minutes: 35
+        timeout-minutes: 70
         continue-on-error: true
         env:
           GEMINI_API_KEY: ${{ secrets.MDV_GEMINI_API }}
@@ -101,6 +101,8 @@ jobs:
             experiments/youtube_strategy/data/automated_request/records/*.json
             experiments/youtube_strategy/data/automated_request/run_summary.json
             experiments/youtube_strategy/data/automated_request/repeatability.json
+            experiments/youtube_strategy/data/automated_request/study_summary.json
+            experiments/youtube_strategy/data/automated_request/study_report.md
           if-no-files-found: warn
       - name: Report failed or non-passing calibration
         if: steps.study.outcome == 'failure'
