@@ -266,6 +266,17 @@ def run(client,out):
         if i==6:
             gate=calibration(records)
         row=rows[i]; vid=e["video_id"]
+        prior = out.parent/"previous_audio_study"/"records"/f"{vid}-trial-{t}.json"
+        if prior.is_file():
+            old = json.loads(prior.read_text())
+            if old.get("version") == "milestones-1.2.0-audio-first" and old.get("source") == e and old.get("trial") == t and not old["analysis"]["quality_flags"]:
+                d = old["analysis"]
+                path = out/"records"/prior.name
+                write_atomic(path,old)
+                records[(vid,t)] = d
+                row.update(status="saved", reused=True, file=str(path.relative_to(out)), quality_flags=[])
+                save_summary(out,entries,rows,records,gate,attempts,seconds,stop)
+                continue
         if stop:
             row.update(status="skipped",reason=stop)
         elif attempts>=MAX_CALLS or seconds+require_duration(e)>min(MAX_SECONDS,int(os.environ.get("REMAINING_VIDEO_SECONDS",MAX_SECONDS))):
