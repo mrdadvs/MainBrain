@@ -82,6 +82,14 @@ jobs:
           run-id: "50577386602"
           github-token: ${{ github.token }}
           path: experiments/youtube_strategy/data/source_storytelling_v3
+      - name: Restore previous audio study records
+        if: needs.guard.outputs.mode == 'overnight-study'
+        uses: actions/download-artifact@v4
+        with:
+          name: youtube-auto-analysis-50645796137
+          run-id: "50645796137"
+          github-token: ${{ github.token }}
+          path: experiments/youtube_strategy/data/previous_audio_study
       - name: Offline validation
         run: |
           python -m unittest discover -s tests -v
