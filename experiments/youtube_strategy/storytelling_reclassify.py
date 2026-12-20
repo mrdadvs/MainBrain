@@ -55,6 +55,14 @@ def reclassification_request(anchors):
     return req
 
 
+def classify_anchors(client, extraction):
+    """Apply the revised text-only classifier to a validated extraction."""
+    raw,prov=invoke(client,reclassification_request(extraction["anchors"]),TextInterpretation)
+    compatible=Interpretation(premise=raw.premise,cycles=raw.cycles,
+                              labels=[Label(**l.model_dump(),role=DETAIL_TO_ROLE[l.detail]) for l in raw.labels])
+    return normalize_labels(compatible,extraction),prov
+
+
 def verify_records(base, entries, expected=EXPECTED):
     records=[]
     for t in (1,2):
@@ -90,10 +98,7 @@ def reclassify(client, records, out):
         else:
             print(f"[{i}/{len(records)}] {vid} trial {t} text-only classification",flush=True)
             try:
-                raw,prov=invoke(client,reclassification_request(r["extraction"]["anchors"]),TextInterpretation)
-                compatible=Interpretation(premise=raw.premise,cycles=raw.cycles,
-                         labels=[Label(**l.model_dump(),role=DETAIL_TO_ROLE[l.detail]) for l in raw.labels])
-                new["interpretation"]=normalize_labels(compatible,r["extraction"])
+                new["interpretation"],prov=classify_anchors(client,r["extraction"])
                 new["provenance"]["classify"]=prov
                 row.update(classify="saved",classification_flags=new["interpretation"]["quality_flags"])
             except Exception as exc:
