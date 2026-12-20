@@ -103,6 +103,7 @@ jobs:
             experiments/youtube_strategy/data/automated_request/repeatability.json
             experiments/youtube_strategy/data/automated_request/study_summary.json
             experiments/youtube_strategy/data/automated_request/study_report.md
+            experiments/youtube_strategy/data/automated_request/study_report.html
           if-no-files-found: warn
       - name: Report failed or non-passing calibration
         if: steps.study.outcome == 'failure'
