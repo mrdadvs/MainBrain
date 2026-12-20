@@ -19,6 +19,7 @@ jobs:
     outputs:
       mode: ${{ steps.approve.outputs.mode }}
       request_id: ${{ steps.approve.outputs.request_id }}
+      remaining_video_seconds: ${{ steps.approve.outputs.remaining_video_seconds }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -91,6 +92,7 @@ jobs:
         continue-on-error: true
         env:
           GEMINI_API_KEY: ${{ secrets.MDV_GEMINI_API }}
+          REMAINING_VIDEO_SECONDS: ${{ needs.guard.outputs.remaining_video_seconds }}
         run: python automated_request.py live
       - name: Preserve derived JSON only
         if: always()
