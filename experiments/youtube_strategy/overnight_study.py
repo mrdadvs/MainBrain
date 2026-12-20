@@ -4,7 +4,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import median
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import Field, ValidationError
 from characterize import DEFAULT_MODEL, ROOT, read_manifest, require_duration, write_atomic
@@ -12,7 +12,7 @@ from storytelling_v2 import Strict, clock, failure_info
 from storytelling_v3 import invoke, request
 from html import escape
 
-VERSION = "milestones-1.2.0-audio-first"
+VERSION = "milestones-1.3.0-audio-first"
 MAX_CALLS = 23
 MAX_SECONDS = 6 * 3600
 GROUPS = ("MrDadVs", "Stuff Made Here", "Current Concept", "Concept Crafted Creations")
@@ -25,16 +25,16 @@ Note = str
 
 class Marker(Strict):
     timestamp: str
-    kind: Kind
+    kind: str
     subject: str = Field(min_length=1, max_length=90)
     evidence: str = Field(min_length=1, max_length=240)
-    basis: Basis
+    basis: str
 
 class TimelineSegment(Strict):
     start: str
     end: str
-    role: Literal["hook","problem","explanation","build","test","setback","iteration","payoff","personality","other"]
-    basis: Basis
+    role: str
+    basis: str
 
 class Study(Strict):
     scope: Literal["complete_estimated", "partial_estimated", "unavailable"]
@@ -106,7 +106,7 @@ def make_request(e):
 
 def normalize(raw, entry):
     limit = require_duration(entry)*1000
-    data = raw.model_dump(exclude={"markers"})
+    data = raw.model_dump(exclude={"markers","timeline"})
     markers, flags, seen = [], set(), set()
     if raw.scope == "unavailable":
         flags.add("source_unavailable")
@@ -115,6 +115,9 @@ def normalize(raw, entry):
     if raw.scope != "complete_estimated":
         flags.add("partial_coverage")
     for m in raw.markers:
+        if m.kind not in get_args(Kind) or m.basis not in get_args(Basis):
+            flags.add("invalid_marker_label")
+            continue
         try:
             ms = clock(m.timestamp, limit, end=True)
         except Exception:
@@ -142,6 +145,9 @@ def normalize(raw, entry):
                 raise ValueError("overlap_or_empty")
             if a != cursor:
                 timeline_flags.add("gap")
+            if seg.role not in {"hook","problem","explanation","build","test","setback","iteration","payoff","personality","other"} or seg.basis not in get_args(Basis):
+                timeline_flags.add("invalid_segment_label")
+                continue
             timeline.append(dict(role=seg.role, basis=seg.basis, start_ms=a, end_ms=b))
             cursor = b
         except Exception:
@@ -192,7 +198,7 @@ def calibration(records):
             "interpretation":"Provisional repeatability/landmark screen only; references are prior model estimates, not human-verified truth."}
 
 def metrics(data,duration):
-    if not data or data["quality_flags"]:
+    if not data or set(data["quality_flags"])-{"invalid_marker_label"}:
         return None
     groups={"concept":("concept",),"first_actual_success":("intermediate_success","primary_success"),
             "primary_result":("primary_success","primary_failure"),"preview":("preview",)}
