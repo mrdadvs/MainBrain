@@ -4,8 +4,13 @@ name: YouTube Strategy Pilot
 on:
   workflow_dispatch:
     inputs:
+      video_id:
+        description: "One approved manifest video ID (blank for batch mode)"
+        type: string
+        required: false
+        default: "myO8fxhDRW0"
       limit:
-        description: "1 for smoke test, 3 for full pilot"
+        description: "1 for selected video; 3 requires blank video_id and verified durations"
         type: choice
         options:
           - "1"
@@ -46,9 +51,10 @@ jobs:
         continue-on-error: true
         env:
           GEMINI_API_KEY: ${{ secrets.MDV_GEMINI_API }}
+          VIDEO_ID: ${{ inputs.video_id }}
           LIMIT: ${{ inputs.limit }}
           FPS: ${{ inputs.fps }}
-        run: python characterize.py --limit "$LIMIT" --fps "$FPS"
+        run: python characterize.py --video-id="$VIDEO_ID" --limit "$LIMIT" --fps "$FPS"
       - name: Preserve results for review, including partial success
         if: always()
         uses: actions/upload-artifact@v4

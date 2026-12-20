@@ -39,6 +39,16 @@ def read_manifest(path):
             raise ValueError("Verified duration requires positive integer seconds and a nonempty source")
     return entries
 
+def select_entries(entries, video_id, limit):
+    if video_id:
+        if limit != 1:
+            raise ValueError("Choose one video ID or a batch limit, not both")
+        selected = [entry for entry in entries if entry["video_id"] == video_id]
+        if not selected:
+            raise ValueError("Selected video ID is not in the approved manifest")
+        return selected
+    return entries[:limit]
+
 def require_duration(entry):
     duration = entry.get("duration_seconds")
     source = entry.get("duration_source")
@@ -125,9 +135,13 @@ def main():
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--fps", type=float, choices=[1.0, 2.0, 4.0, 8.0], default=1.0)
     parser.add_argument("--limit", type=int, choices=[1, 2, 3], default=1)
+    parser.add_argument("--video-id", default="", help="Optional exact video ID already in the manifest; single-video run")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
-    entries = read_manifest(args.manifest)[:args.limit]
+    try:
+        entries = select_entries(read_manifest(args.manifest), args.video_id.strip(), args.limit)
+    except ValueError as exc:
+        parser.error(str(exc))
     prompt = (ROOT / "prompt.txt").read_text(encoding="utf-8")
     if args.dry_run:
         print(json.dumps({"model": args.model, "fps": args.fps, "videos": entries}, indent=2))
