@@ -75,8 +75,13 @@ def check_daily_count(env):
         for entry in json.loads((ROOT/name).read_text()):
             if isinstance(entry, dict) and "video_id" in entry and type(entry.get("duration_seconds")) is int and entry["duration_seconds"] > 0:
                 durations[entry["video_id"]] = int(entry["duration_seconds"])
+    # Verified live attempt logs from the migration runs, including failures.
+    historical = {50639159807: ["FDYqlQKaD1w"], 50645796137: ["FDYqlQKaD1w","csOMw_kf1Wo","myO8fxhDRW0"]*2 + ["SrNjeR3ztDY","WlFfMEIqFIA","4lJlcSjciQU","vsTTXYxydOE","_7vPNcnYWQ4","FycDx69px8U","X9zXcnSXNF0","qkpMO5FTEPg","A3Lcf1vQFEY","PnUZyS-7bFg","sVqraidQVko","NfEpkSC4CY4","BSxK5VagSb8","Alx_vwyksTw","7A-2z42E_bg","2DIcQ-RTCQg"]}
     used = 0
     for rid in run_ids - {int(run_id)}:
+        if rid in historical:
+            used += sum(durations[v] for v in historical[rid])
+            continue
         jobs = gh([f"repos/{repo}/actions/runs/{rid}/jobs", "-F", "per_page=100", "--method", "GET"])
         for job in jobs["jobs"]:
             steps = [s for s in job.get("steps", []) if s["name"] == "Execute approved bounded analysis"]
@@ -84,7 +89,10 @@ def check_daily_count(env):
                 continue
             if job["status"] != "completed":
                 raise ValueError("prior_live_job_not_complete")
-            p = subprocess.run(["gh","api",f"repos/{repo}/actions/jobs/{job['id']}/logs"],check=True,capture_output=True,text=True)
+            p = subprocess.run(["gh","api",f"repos/{repo}/actions/jobs/{job['id']}/logs"],check=False,capture_output=True,text=True)
+            if p.returncode:
+                used += 6 * 3600
+                continue
             log = p.stdout
             # Count every logged attempt, including provider/schema failures.
             ids = re.findall(r"\[\d+/\d+\]\s+([A-Za-z0-9_-]{11})\s+trial\s+\d+",log)
