@@ -1,5 +1,6 @@
 """Bounded audiovisual landmark study. No video downloads, raw transcripts, or external writes."""
 import json
+import os
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -267,7 +268,7 @@ def run(client,out):
         row=rows[i]; vid=e["video_id"]
         if stop:
             row.update(status="skipped",reason=stop)
-        elif attempts>=MAX_CALLS or seconds+require_duration(e)>MAX_SECONDS:
+        elif attempts>=MAX_CALLS or seconds+require_duration(e)>min(MAX_SECONDS,int(os.environ.get("REMAINING_VIDEO_SECONDS",MAX_SECONDS))):
             stop="source_budget_stop"; row.update(status="skipped",reason=stop)
         else:
             print(f"[{i+1}/{len(queue)}] {vid} trial {t}",flush=True)
