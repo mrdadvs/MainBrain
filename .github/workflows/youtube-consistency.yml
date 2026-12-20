@@ -1,0 +1,29 @@
+name: YouTube Creator Consistency
+on:
+  push:
+    branches: [youtube-strategy-dev]
+    paths: [.github/workflows/youtube-consistency.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: youtube-auto-analysis-50660847634
+          run-id: '50660847634'
+          github-token: ${{ github.token }}
+          path: saved-study
+      - name: Compute offline comparisons
+        run: python experiments/youtube_strategy/creator_consistency.py saved-study/study_summary.json consistency
+      - uses: actions/upload-artifact@v4
+        with:
+          name: creator-consistency
+          path: consistency/
