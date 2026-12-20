@@ -2,10 +2,10 @@
   {
     "video_id": "FDYqlQKaD1w",
     "creator": "MrDadVs",
-    "title": "Sidewalk Chalk Robot",
+    "title": "Sidewalk Chalk Robot Dominates Neighborhood",
     "url": "https://www.youtube.com/watch?v=FDYqlQKaD1w",
     "sample_role": "known-video calibration",
-    "source_note": "URL and creator listed at https://www.makerprojectlab.com/chalk-it-up-maker-update/; verify title and availability in the pilot. Substitute a newer MrDadVs video if preferred.",
+    "source_note": "Public title confirmed on YouTube, and original 13:19 calibration reviewed by channel owner.",
     "duration_seconds": 799,
     "duration_source": "Verified by channel owner from YouTube playback display (13:19)."
   },
@@ -38,5 +38,71 @@
     "source_note": "Public YouTube listing; performance classification deferred.",
     "duration_seconds": null,
     "duration_source": null
+  },
+  {
+    "video_id": "SrNjeR3ztDY",
+    "creator": "MrDadVs",
+    "title": "GPS Robot Creates EPIC Sidewalk Chalk Art",
+    "url": "https://www.youtube.com/watch?v=SrNjeR3ztDY",
+    "sample_role": "owner sequel comparison",
+    "source_note": "Public YouTube listing; sequel to original chalk robot.",
+    "duration_seconds": 1081,
+    "duration_source": "Channel owner confirmed exact YouTube duration 18:01.",
+    "study_batch": "mdv-smh-early-01"
+  },
+  {
+    "video_id": "vsTTXYxydOE",
+    "creator": "Stuff Made Here",
+    "title": "Automatic pool stick vs. strangers",
+    "url": "https://www.youtube.com/watch?v=vsTTXYxydOE",
+    "sample_role": "early high-lifetime-view comparator",
+    "source_note": "2021 upload; among channel's most viewed long-form videos as of December 2026. Lifetime views not age-adjusted.",
+    "duration_seconds": 1279,
+    "duration_source": "21:19 reported by https://digitalcreators.jp/en/channel/en/UCj1VqrHhDte54oLgPG4xpuQ/popular-videos/ and https://trari.com/en/c/stuffmadehere/.",
+    "study_batch": "mdv-smh-early-01"
+  },
+  {
+    "video_id": "csOMw_kf1Wo",
+    "creator": "MrDadVs",
+    "title": "I Couldn't Beat the Game - But My Robots Can",
+    "url": "https://www.youtube.com/watch?v=csOMw_kf1Wo",
+    "sample_role": "owner different-project comparison",
+    "source_note": "Public YouTube listing; distinct project and personal narrative.",
+    "duration_seconds": 854,
+    "duration_source": "Previously recorded video duration from channel owner's discussion: 14:14; confirm against playback during review.",
+    "study_batch": "mdv-smh-early-01"
+  },
+  {
+    "video_id": "_7vPNcnYWQ4",
+    "creator": "Stuff Made Here",
+    "title": "Making an unpickable lock. Calling locksmiths",
+    "url": "https://www.youtube.com/watch?v=_7vPNcnYWQ4",
+    "sample_role": "early high-lifetime-view comparator",
+    "source_note": "2020 upload; among channel's most viewed long-form videos as of December 2026. Lifetime views not age-adjusted.",
+    "duration_seconds": 790,
+    "duration_source": "13:10 reported by https://digitalcreators.jp/en/channel/en/UCj1VqrHhDte54oLgPG4xpuQ/popular-videos/ and https://trari.com/en/c/stuffmadehere/.",
+    "study_batch": "mdv-smh-early-01"
+  },
+  {
+    "video_id": "FycDx69px8U",
+    "creator": "Stuff Made Here",
+    "title": "The automatic hoop always goes in",
+    "url": "https://www.youtube.com/watch?v=FycDx69px8U",
+    "sample_role": "early series comparator",
+    "source_note": "2020 upload preceding Moving hoop won't let you miss; useful within-series comparison. Not classified as a statistical outlier.",
+    "duration_seconds": 1000,
+    "duration_source": "16:40 reported by https://digitalcreators.jp/en/channel/en/UCj1VqrHhDte54oLgPG4xpuQ/popular-videos/ and https://gridvids.com/stuff-made-here.",
+    "study_batch": "mdv-smh-early-01"
+  },
+  {
+    "video_id": "X9zXcnSXNF0",
+    "creator": "Stuff Made Here",
+    "title": "Making a robot to carve photos into pumpkins",
+    "url": "https://www.youtube.com/watch?v=X9zXcnSXNF0",
+    "sample_role": "early creative-robot comparator",
+    "source_note": "2020 upload; practical art robot with a similar creative purpose to the chalk robot. Not classified as a statistical outlier.",
+    "duration_seconds": 966,
+    "duration_source": "16:06 reported by https://digitalcreators.jp/en/channel/en/UCj1VqrHhDte54oLgPG4xpuQ/popular-videos/ and https://gridvids.com/stuff-made-here.",
+    "study_batch": "mdv-smh-early-01"
   }
 ]
