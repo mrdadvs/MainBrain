@@ -1,0 +1,221 @@
+{
+  "$defs": {
+    "Beat": {
+      "properties": {
+        "kind": {
+          "enum": [
+            "hook",
+            "setup",
+            "problem",
+            "plan",
+            "exploration",
+            "explanation",
+            "build",
+            "test",
+            "setback",
+            "revision",
+            "payoff",
+            "reflection",
+            "promotion",
+            "other",
+            "unknown"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "description": {
+          "description": "Concise original paraphrase of what changes in the story",
+          "title": "Description",
+          "type": "string"
+        },
+        "visual_evidence": {
+          "description": "Observable visuals, or unknown",
+          "title": "Visual Evidence",
+          "type": "string"
+        },
+        "audio_evidence": {
+          "description": "Observable audio, or unknown; no transcript reproduction",
+          "title": "Audio Evidence",
+          "type": "string"
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "title": "Confidence",
+          "type": "string"
+        },
+        "start_timecode": {
+          "description": "Absolute video playback time in MM:SS, e.g. 02:05",
+          "title": "Start Timecode",
+          "type": "string"
+        },
+        "end_timecode": {
+          "description": "Absolute video playback time in MM:SS, e.g. 02:30",
+          "title": "End Timecode",
+          "type": "string"
+        },
+        "start_seconds": {
+          "minimum": 0,
+          "title": "Start Seconds",
+          "type": "integer"
+        },
+        "end_seconds": {
+          "exclusiveMinimum": 0,
+          "title": "End Seconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "description",
+        "visual_evidence",
+        "audio_evidence",
+        "confidence",
+        "start_timecode",
+        "end_timecode",
+        "start_seconds",
+        "end_seconds"
+      ],
+      "title": "Beat",
+      "type": "object"
+    },
+    "Event": {
+      "properties": {
+        "kind": {
+          "enum": [
+            "promise",
+            "question",
+            "answer",
+            "setback",
+            "reveal",
+            "humor",
+            "music_change",
+            "silence",
+            "cta",
+            "sponsor",
+            "other"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "title": "Confidence",
+          "type": "string"
+        },
+        "timecode": {
+          "description": "Absolute video playback time in MM:SS, e.g. 02:12",
+          "title": "Timecode",
+          "type": "string"
+        },
+        "seconds": {
+          "minimum": 0,
+          "title": "Seconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "description",
+        "confidence",
+        "timecode",
+        "seconds"
+      ],
+      "title": "Event",
+      "type": "object"
+    }
+  },
+  "description": "Stored analysis: runtime is externally supplied, seconds are programmatically derived.",
+  "properties": {
+    "coverage": {
+      "enum": [
+        "complete_estimated",
+        "partial",
+        "uncertain"
+      ],
+      "title": "Coverage",
+      "type": "string"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    },
+    "initial_promise": {
+      "title": "Initial Promise",
+      "type": "string"
+    },
+    "hook_assessment": {
+      "title": "Hook Assessment",
+      "type": "string"
+    },
+    "payoff_assessment": {
+      "title": "Payoff Assessment",
+      "type": "string"
+    },
+    "technical_explanation_style": {
+      "title": "Technical Explanation Style",
+      "type": "string"
+    },
+    "editing_observations": {
+      "title": "Editing Observations",
+      "type": "string"
+    },
+    "audio_observations": {
+      "title": "Audio Observations",
+      "type": "string"
+    },
+    "limitations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Limitations",
+      "type": "array"
+    },
+    "duration_seconds": {
+      "exclusiveMinimum": 0,
+      "title": "Duration Seconds",
+      "type": "integer"
+    },
+    "narrative_beats": {
+      "items": {
+        "$ref": "#/$defs/Beat"
+      },
+      "title": "Narrative Beats",
+      "type": "array"
+    },
+    "notable_events": {
+      "items": {
+        "$ref": "#/$defs/Event"
+      },
+      "title": "Notable Events",
+      "type": "array"
+    }
+  },
+  "required": [
+    "coverage",
+    "summary",
+    "initial_promise",
+    "hook_assessment",
+    "payoff_assessment",
+    "technical_explanation_style",
+    "editing_observations",
+    "audio_observations",
+    "limitations",
+    "duration_seconds",
+    "narrative_beats",
+    "notable_events"
+  ],
+  "title": "Characterization",
+  "type": "object"
+}

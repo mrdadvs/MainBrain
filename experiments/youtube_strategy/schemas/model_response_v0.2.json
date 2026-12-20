@@ -1,0 +1,197 @@
+{
+  "$defs": {
+    "TimecodedBeat": {
+      "properties": {
+        "kind": {
+          "enum": [
+            "hook",
+            "setup",
+            "problem",
+            "plan",
+            "exploration",
+            "explanation",
+            "build",
+            "test",
+            "setback",
+            "revision",
+            "payoff",
+            "reflection",
+            "promotion",
+            "other",
+            "unknown"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "description": {
+          "description": "Concise original paraphrase of what changes in the story",
+          "title": "Description",
+          "type": "string"
+        },
+        "visual_evidence": {
+          "description": "Observable visuals, or unknown",
+          "title": "Visual Evidence",
+          "type": "string"
+        },
+        "audio_evidence": {
+          "description": "Observable audio, or unknown; no transcript reproduction",
+          "title": "Audio Evidence",
+          "type": "string"
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "title": "Confidence",
+          "type": "string"
+        },
+        "start_timecode": {
+          "description": "Absolute video playback time in MM:SS, e.g. 02:05",
+          "title": "Start Timecode",
+          "type": "string"
+        },
+        "end_timecode": {
+          "description": "Absolute video playback time in MM:SS, e.g. 02:30",
+          "title": "End Timecode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "description",
+        "visual_evidence",
+        "audio_evidence",
+        "confidence",
+        "start_timecode",
+        "end_timecode"
+      ],
+      "title": "TimecodedBeat",
+      "type": "object"
+    },
+    "TimecodedEvent": {
+      "properties": {
+        "kind": {
+          "enum": [
+            "promise",
+            "question",
+            "answer",
+            "setback",
+            "reveal",
+            "humor",
+            "music_change",
+            "silence",
+            "cta",
+            "sponsor",
+            "other"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "title": "Confidence",
+          "type": "string"
+        },
+        "timecode": {
+          "description": "Absolute video playback time in MM:SS, e.g. 02:12",
+          "title": "Timecode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "description",
+        "confidence",
+        "timecode"
+      ],
+      "title": "TimecodedEvent",
+      "type": "object"
+    }
+  },
+  "description": "Model response only. The model does not supply the runtime or numeric seconds.",
+  "properties": {
+    "coverage": {
+      "enum": [
+        "complete_estimated",
+        "partial",
+        "uncertain"
+      ],
+      "title": "Coverage",
+      "type": "string"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    },
+    "initial_promise": {
+      "title": "Initial Promise",
+      "type": "string"
+    },
+    "hook_assessment": {
+      "title": "Hook Assessment",
+      "type": "string"
+    },
+    "payoff_assessment": {
+      "title": "Payoff Assessment",
+      "type": "string"
+    },
+    "technical_explanation_style": {
+      "title": "Technical Explanation Style",
+      "type": "string"
+    },
+    "editing_observations": {
+      "title": "Editing Observations",
+      "type": "string"
+    },
+    "audio_observations": {
+      "title": "Audio Observations",
+      "type": "string"
+    },
+    "limitations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Limitations",
+      "type": "array"
+    },
+    "narrative_beats": {
+      "items": {
+        "$ref": "#/$defs/TimecodedBeat"
+      },
+      "title": "Narrative Beats",
+      "type": "array"
+    },
+    "notable_events": {
+      "items": {
+        "$ref": "#/$defs/TimecodedEvent"
+      },
+      "title": "Notable Events",
+      "type": "array"
+    }
+  },
+  "required": [
+    "coverage",
+    "summary",
+    "initial_promise",
+    "hook_assessment",
+    "payoff_assessment",
+    "technical_explanation_style",
+    "editing_observations",
+    "audio_observations",
+    "limitations",
+    "narrative_beats",
+    "notable_events"
+  ],
+  "title": "TimecodedCharacterization",
+  "type": "object"
+}

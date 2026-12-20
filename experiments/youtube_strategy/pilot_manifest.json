@@ -5,7 +5,9 @@
     "title": "Sidewalk Chalk Robot",
     "url": "https://www.youtube.com/watch?v=FDYqlQKaD1w",
     "sample_role": "known-video calibration",
-    "source_note": "URL and creator listed at https://www.makerprojectlab.com/chalk-it-up-maker-update/; verify title and availability in the pilot. Substitute a newer MrDadVs video if preferred."
+    "source_note": "URL and creator listed at https://www.makerprojectlab.com/chalk-it-up-maker-update/; verify title and availability in the pilot. Substitute a newer MrDadVs video if preferred.",
+    "duration_seconds": 799,
+    "duration_source": "Verified by channel owner from YouTube playback display (13:19)."
   },
   {
     "video_id": "cQO2XTP7QDw",
@@ -13,7 +15,9 @@
     "title": "I sent robot forgeries to a handwriting expert",
     "url": "https://www.youtube.com/watch?v=cQO2XTP7QDw",
     "sample_role": "cross-creator calibration",
-    "source_note": "Public YouTube listing; performance classification deferred."
+    "source_note": "Public YouTube listing; performance classification deferred.",
+    "duration_seconds": null,
+    "duration_source": null
   },
   {
     "video_id": "BSxK5VagSb8",
@@ -21,6 +25,8 @@
     "title": "I Made a Tree Generate Electricity..",
     "url": "https://www.youtube.com/watch?v=BSxK5VagSb8",
     "sample_role": "cross-creator calibration",
-    "source_note": "Public YouTube listing; performance classification deferred."
+    "source_note": "Public YouTube listing; performance classification deferred.",
+    "duration_seconds": null,
+    "duration_source": null
   }
 ]
