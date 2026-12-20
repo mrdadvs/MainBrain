@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from characterize import read_manifest, analyze, request_args, dest_for, select_entries, ROOT, DEFAULT_MODEL
+from characterize import read_manifest, analyze, request_args, dest_for, select_entries, preflight, run_batch, ROOT, DEFAULT_MODEL
 from schema import Characterization, TimecodedCharacterization, normalize, parse_timecode, format_timecode
 
 SYNTHETIC = {
@@ -41,7 +41,7 @@ class Tests(unittest.TestCase):
 
     def test_valid_manifest(self):
         entries=read_manifest(ROOT/"pilot_manifest.json")
-        self.assertEqual(len(entries),4)
+        self.assertEqual(len(entries),10)
         self.assertEqual(entries[0]["duration_seconds"],799)
         self.assertEqual(entries[1]["duration_seconds"],823)
         self.assertIsNone(entries[2]["duration_seconds"])
@@ -196,6 +196,89 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError): select_entries(entries,"not-in-manifest",1)
         with self.assertRaises(ValueError): select_entries(entries,"myO8fxhDRW0",3)
         self.assertEqual(select_entries(entries,"",1)[0]["video_id"],"FDYqlQKaD1w")
+
+    def test_named_batch_has_six_new_videos(self):
+        entries=read_manifest(ROOT/"pilot_manifest.json")
+        selected=select_entries(entries,"",1,"batch:mdv-smh-early-01")
+        self.assertEqual(len(selected),6)
+        self.assertEqual(sum(e["duration_seconds"] for e in selected),5970)
+        self.assertEqual(sum(e["creator"]=="MrDadVs" for e in selected),2)
+        self.assertEqual(sum(e["creator"]=="Stuff Made Here" for e in selected),4)
+        self.assertIsNone(preflight(selected))
+        self.assertNotIn("FDYqlQKaD1w",[e["video_id"] for e in selected])
+        self.assertNotIn("myO8fxhDRW0",[e["video_id"] for e in selected])
+
+    def test_unknown_batch_or_conflicting_selection(self):
+        entries=read_manifest(ROOT/"pilot_manifest.json")
+        for selection in ["batch:unknown","batch:","https://example.com"]:
+            with self.subTest(selection=selection), self.assertRaises(ValueError):
+                select_entries(entries,"",1,selection)
+        with self.assertRaises(ValueError):
+            select_entries(entries,"FDYqlQKaD1w",1,"batch:mdv-smh-early-01")
+        self.assertEqual(select_entries(entries,"",1,"FDYqlQKaD1w")[0]["duration_seconds"],799)
+
+    def test_batch_caps(self):
+        e=self.entry(10)
+        self.assertEqual(preflight([]),"empty_selection")
+        self.assertEqual(preflight([e]*13),"video_count_cap_exceeded")
+        self.assertEqual(preflight([self.entry(10801)]),"video_duration_cap_exceeded")
+
+    def synthetic_batch(self):
+        entries=[]
+        for i in range(3):
+            e=self.entry(10)
+            e["video_id"]=f"synthetic{i:02d}"
+            e["url"]="https://www.youtube.com/watch?v="+e["video_id"]
+            entries.append(e)
+        return entries
+
+    def test_sequential_batch_preserves_partial_success(self):
+        bad=copy.deepcopy(SYNTHETIC)
+        bad["narrative_beats"][-1]["end_timecode"]="00:11"
+        fake=Fake()
+        responses=iter([SYNTHETIC,bad,SYNTHETIC])
+        def next_response(**kwargs):
+            fake.count+=1
+            return SimpleNamespace(output_text=json.dumps(next(responses)),status="completed",id="mock",usage=None)
+        fake.create=next_response
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)/"characterizations"
+            result=run_batch(SimpleNamespace(interactions=fake),self.synthetic_batch(),DEFAULT_MODEL,1.0,"test",out)
+            self.assertEqual(result,1)
+            summary=json.loads((out.parent/"run_summary.json").read_text())
+            self.assertEqual([r["status"] for r in summary],["saved","failed","saved"])
+            self.assertEqual(summary[1]["reason"],"beat_outside_verified_duration")
+            self.assertEqual(len(list(out.glob("*.json"))),2)
+            self.assertEqual(fake.count,3)
+
+    def test_quota_stop_records_unattempted_entries(self):
+        class QuotaError(Exception):
+            code=429
+        fake=Fake()
+        def quota(**kwargs):
+            fake.count+=1
+            raise QuotaError()
+        fake.create=quota
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)/"characterizations"
+            result=run_batch(SimpleNamespace(interactions=fake),self.synthetic_batch(),DEFAULT_MODEL,1.0,"test",out)
+            self.assertEqual(result,1)
+            self.assertEqual(fake.count,1)
+            summary=json.loads((out.parent/"run_summary.json").read_text())
+            self.assertEqual([r["status"] for r in summary],["failed","skipped","skipped"])
+            self.assertEqual(summary[2]["reason"],"authorization_or_quota_stop")
+
+    def test_batch_missing_runtime_no_requests(self):
+        entries=self.synthetic_batch()
+        entries[1]["duration_seconds"]=None
+        entries[1]["duration_source"]=None
+        fake=Fake()
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)/"characterizations"
+            self.assertEqual(run_batch(SimpleNamespace(interactions=fake),entries,DEFAULT_MODEL,1.0,"test",out),2)
+            self.assertEqual(fake.count,0)
+            summary=json.loads((out.parent/"run_summary.json").read_text())
+            self.assertTrue(all(r["reason"]=="verified_duration_required" for r in summary))
 
     def test_duration_changes_cache_key(self):
         self.assertNotEqual(dest_for(self.entry(10),DEFAULT_MODEL,1.0,"test",Path(".")),
