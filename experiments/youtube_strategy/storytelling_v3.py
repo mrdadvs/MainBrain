@@ -357,7 +357,7 @@ def invoke(client,req,model):
     return result,{"usage":use,"input_sha256":hashlib.sha256(json.dumps(req["input"],sort_keys=True).encode()).hexdigest()}
 
 
-def run_batch(client,entries,out):
+def run_batch(client,entries,out, *, classifier=None, record_version=VERSION):
     queue=[(e,t) for t in range(1,TRIALS+1) for e in entries]
     summary=[{"video_id":e["video_id"],"trial":t,"extract":"pending","classify":"pending"} for e,t in queue]
     records={}
@@ -370,7 +370,7 @@ def run_batch(client,entries,out):
         if stop:
             row.update(extract="skipped",classify="skipped",reason="batch_stop")
             write_atomic(sp,summary); continue
-        record={"version":VERSION,"source":entry,"trial":trial,"model":DEFAULT_MODEL,
+        record={"version":record_version,"source":entry,"trial":trial,"model":DEFAULT_MODEL,
                 "created_utc":datetime.now(timezone.utc).isoformat(),"store_requested":False,
                 "extraction":None,"interpretation":None,"provenance":{}}
         path=out/"records"/f"{vid}-trial-{trial}.json"
@@ -388,8 +388,11 @@ def run_batch(client,entries,out):
             else:
                 stage="classify"
                 print(f"[{i+1}/{len(queue)}] {vid} trial {trial} text-only classification",flush=True)
-                raw,prov=invoke(client,label_request(ext["anchors"]),Interpretation)
-                result=normalize_labels(raw,ext)
+                if classifier is None:
+                    raw,prov=invoke(client,label_request(ext["anchors"]),Interpretation)
+                    result=normalize_labels(raw,ext)
+                else:
+                    result,prov=classifier(client,ext)
                 record.update(interpretation=result); record["provenance"]["classify"]=prov
                 row.update(classify="saved",classification_flags=result["quality_flags"])
                 write_atomic(path,record)
