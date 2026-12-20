@@ -76,3 +76,20 @@ not verified. Cycle link status remains diagnostic. No missing events are invent
 
 Offline: python storytelling_v3.py --dry-run, python -m unittest discover -s tests -v.
 Artifacts: storytelling_v3/records, run_summary.json, repeatability.json.
+
+## V3.0.1 text-only recovery (development branch)
+
+Run 50577386602 saved all six extraction timelines with no timestamp or scope flags.
+Four labels completed. Two failed strict literal validation (a category was outside the
+enumeration). SMH passed the provisional V3 gate. The branch workflow now downloads
+the exact prior derived artifact by fixed run ID and name using the read-only Actions
+token, checks all six SHA-256 hashes and source identities, and classifies the same
+six anchor lists again. It uses **zero video calls, six text-only calls**. Fine details
+and phases are explicit small server-side enums, without the original bounded array
+grammar. Broad role is derived from the detail in Python, preventing inconsistent
+role/detail pairs. All local validation and original agreement thresholds remain.
+All six are reclassified with the same revised contract rather than selectively mixing
+old and new classifier outputs. The anchor extraction inputs are unchanged. Failed
+classification still preserves the extraction; no raw response or transcript is stored.
+The previous run remains unchanged. This recovery is specific to those six records,
+not a new full study. Live server enum compatibility is untested.
