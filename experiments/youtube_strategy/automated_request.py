@@ -10,7 +10,7 @@ from pathlib import Path
 REQUEST_PATH = "experiments/youtube_strategy/run_request.json"
 BRANCH = "youtube-strategy-dev"
 MAX_REQUESTS_24H = 4  # Includes smoke and failed automatic requests; manual workflows not counted.
-MODES = {"smoke": (0,0), "storytelling-calibration": (6,6), "reclassify-saved": (0,6)}
+MODES = {"smoke": (0,0), "storytelling-calibration": (6,6), "reclassify-saved": (0,6), "overnight-study": (23,0)}
 ROOT = Path(__file__).resolve().parent
 
 
@@ -103,6 +103,9 @@ def run_live(request,out,source):
     entries=select(read_manifest(ROOT/"pilot_manifest.json"))
     # Explicit source whitelist and fixed queue are enforced by select() and verify_records().
     client=genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    if request["mode"]=="overnight-study":
+        from overnight_study import run
+        return run(client,out)
     if request["mode"]=="storytelling-calibration":
         return run_batch(client,entries,out,classifier=classify_anchors,record_version=VERSION)
     if request["mode"]=="reclassify-saved":
