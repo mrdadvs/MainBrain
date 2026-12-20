@@ -10,6 +10,16 @@
     "duration_source": "Verified by channel owner from YouTube playback display (13:19)."
   },
   {
+    "video_id": "myO8fxhDRW0",
+    "creator": "Stuff Made Here",
+    "title": "Moving hoop won't let you miss",
+    "url": "https://www.youtube.com/watch?v=myO8fxhDRW0",
+    "sample_role": "high-lifetime-view comparator",
+    "source_note": "Most-viewed long-form video in channel listings as of December 2026; lifetime views are not age-adjusted performance. https://graphstats.app/channel/stuffmadehere",
+    "duration_seconds": 823,
+    "duration_source": "13:43 reported by https://digitalcreators.jp/en/channel/en/UCj1VqrHhDte54oLgPG4xpuQ/popular-videos/ and https://trari.com/en/c/stuffmadehere/ ; another listing reports 13:42 (one-second discrepancy). Verify against playback during review."
+  },
+  {
     "video_id": "cQO2XTP7QDw",
     "creator": "Stuff Made Here",
     "title": "I sent robot forgeries to a handwriting expert",

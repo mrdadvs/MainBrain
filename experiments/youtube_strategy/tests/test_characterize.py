@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from characterize import read_manifest, analyze, request_args, dest_for, ROOT, DEFAULT_MODEL
+from characterize import read_manifest, analyze, request_args, dest_for, select_entries, ROOT, DEFAULT_MODEL
 from schema import Characterization, TimecodedCharacterization, normalize, parse_timecode, format_timecode
 
 SYNTHETIC = {
@@ -41,9 +41,10 @@ class Tests(unittest.TestCase):
 
     def test_valid_manifest(self):
         entries=read_manifest(ROOT/"pilot_manifest.json")
-        self.assertEqual(len(entries),3)
+        self.assertEqual(len(entries),4)
         self.assertEqual(entries[0]["duration_seconds"],799)
-        self.assertIsNone(entries[1]["duration_seconds"])
+        self.assertEqual(entries[1]["duration_seconds"],823)
+        self.assertIsNone(entries[2]["duration_seconds"])
 
     def test_bad_url(self):
         data=read_manifest(ROOT/"pilot_manifest.json")
@@ -157,7 +158,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(list(out.glob("*.json")),[])
 
     def test_missing_duration_avoids_request(self):
-        e=read_manifest(ROOT/"pilot_manifest.json")[1]
+        e=read_manifest(ROOT/"pilot_manifest.json")[2]
         fake=Fake()
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaisesRegex(ValueError,"verified_duration_required"):
@@ -182,6 +183,19 @@ class Tests(unittest.TestCase):
         self.assertNotIn("duration_estimate_seconds",args["response_format"]["schema"]["properties"])
         self.assertIn("start_timecode",args["response_format"]["schema"]["$defs"]["TimecodedBeat"]["properties"])
         self.assertNotIn("start_seconds",args["response_format"]["schema"]["$defs"]["TimecodedBeat"]["properties"])
+
+    def test_select_single_comparator(self):
+        entries=read_manifest(ROOT/"pilot_manifest.json")
+        selected=select_entries(entries,"myO8fxhDRW0",1)
+        self.assertEqual(len(selected),1)
+        self.assertEqual(selected[0]["duration_seconds"],823)
+        self.assertIn("13:43 (823 seconds)",request_args(selected[0],DEFAULT_MODEL,1.0,"test")["input"][1]["text"])
+
+    def test_select_reject_unknown_or_batch_conflict(self):
+        entries=read_manifest(ROOT/"pilot_manifest.json")
+        with self.assertRaises(ValueError): select_entries(entries,"not-in-manifest",1)
+        with self.assertRaises(ValueError): select_entries(entries,"myO8fxhDRW0",3)
+        self.assertEqual(select_entries(entries,"",1)[0]["video_id"],"FDYqlQKaD1w")
 
     def test_duration_changes_cache_key(self):
         self.assertNotEqual(dest_for(self.entry(10),DEFAULT_MODEL,1.0,"test",Path(".")),
