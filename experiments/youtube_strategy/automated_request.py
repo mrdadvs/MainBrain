@@ -73,14 +73,14 @@ def check_daily_count(env):
     durations = {}
     for name in ("overnight_manifest.json", "pilot_manifest.json"):
         for entry in json.loads((ROOT/name).read_text()):
-            if isinstance(entry, dict) and "video_id" in entry and "duration_seconds" in entry:
+            if isinstance(entry, dict) and "video_id" in entry and type(entry.get("duration_seconds")) is int and entry["duration_seconds"] > 0:
                 durations[entry["video_id"]] = int(entry["duration_seconds"])
     used = 0
     for rid in run_ids - {int(run_id)}:
         jobs = gh([f"repos/{repo}/actions/runs/{rid}/jobs", "-F", "per_page=100", "--method", "GET"])
         for job in jobs["jobs"]:
             steps = [s for s in job.get("steps", []) if s["name"] == "Execute approved bounded analysis"]
-            if not steps or steps[0].get("conclusion") == "skipped":
+            if not steps or steps[0].get("conclusion") == "skipped" or steps[0].get("status") != "completed":
                 continue
             if job["status"] != "completed":
                 raise ValueError("prior_live_job_not_complete")
