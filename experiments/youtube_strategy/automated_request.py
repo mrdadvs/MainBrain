@@ -9,7 +9,7 @@ from pathlib import Path
 
 REQUEST_PATH = "experiments/youtube_strategy/run_request.json"
 BRANCH = "youtube-strategy-dev"
-MAX_REQUESTS_24H = 4  # Includes smoke and failed automatic requests; manual workflows not counted.
+MAX_VIDEO_SECONDS_24H = 8 * 3600
 MODES = {"smoke": (0,0), "storytelling-calibration": (6,6), "reclassify-saved": (0,6), "overnight-study": (23,0)}
 ROOT = Path(__file__).resolve().parent
 
@@ -67,10 +67,33 @@ def check_daily_count(env):
     total=runs["total_count"]
     run_ids={r["id"] for r in runs["workflow_runs"]}
     if type(total) is not int or total<1 or int(run_id) not in run_ids:
-        raise ValueError("cannot_confirm_recent_request_count")
-    if total>MAX_REQUESTS_24H:
-        raise ValueError("rolling_24h_request_cap_exceeded")
-    return total
+        raise ValueError("cannot_confirm_recent_video_seconds")
+    if total != len(run_ids):
+        raise ValueError("incomplete_recent_run_history")
+    durations = {}
+    for name in ("overnight_manifest.json", "pilot_manifest.json"):
+        for entry in json.loads((ROOT/name).read_text()):
+            if isinstance(entry, dict) and "video_id" in entry and "duration_seconds" in entry:
+                durations[entry["video_id"]] = int(entry["duration_seconds"])
+    used = 0
+    for rid in run_ids - {int(run_id)}:
+        jobs = gh([f"repos/{repo}/actions/runs/{rid}/jobs", "-F", "per_page=100", "--method", "GET"])
+        for job in jobs["jobs"]:
+            steps = [s for s in job.get("steps", []) if s["name"] == "Execute approved bounded analysis"]
+            if not steps or steps[0].get("conclusion") == "skipped":
+                continue
+            if job["status"] != "completed":
+                raise ValueError("prior_live_job_not_complete")
+            p = subprocess.run(["gh","api",f"repos/{repo}/actions/jobs/{job['id']}/logs"],check=True,capture_output=True,text=True)
+            log = p.stdout
+            # Count every logged attempt, including provider/schema failures.
+            ids = re.findall(r"\[\d+/\d+\]\s+([A-Za-z0-9_-]{11})\s+trial\s+\d+",log)
+            if not ids:
+                # Older live modes have different logging; reserve conservatively.
+                used += 6 * 3600
+            else:
+                used += sum(durations[v] for v in ids)
+    return used
 
 
 def write_output(path,request,total):
@@ -85,7 +108,11 @@ def write_output(path,request,total):
 def guard(request,env):
     before,sha=validate_run_context(env)
     check_request_changed(before,sha)
-    total=check_daily_count(env)
+    total=check_daily_count(env) if request["mode"] != "smoke" else 0
+    if request["mode"] != "smoke" and total >= MAX_VIDEO_SECONDS_24H:
+        raise ValueError("rolling_video_budget_exhausted")
+    with Path(env["GITHUB_OUTPUT"]).open("a") as f:
+        f.write(f"remaining_video_seconds={MAX_VIDEO_SECONDS_24H-total}\n")
     write_output(env["GITHUB_OUTPUT"],request,total)
     return total
 
@@ -125,7 +152,7 @@ def main():
     video,text=MODES[request["mode"]]
     if args.command=="guard":
         total=guard(request,os.environ)
-        print(f"Approved request {request['request_id']} mode={request['mode']} recent_requests={total} budget={video} video / {text} text")
+        print(f"Approved request {request['request_id']} mode={request['mode']} recent_video_seconds={total} budget={video} video / {text} text")
     elif args.command=="smoke":
         if request["mode"]!="smoke":
             raise ValueError("wrong_smoke_mode")
@@ -137,7 +164,7 @@ def main():
         print("Automatic trigger smoke test passed: zero Gemini calls.")
     elif args.command=="dry-run":
         print(json.dumps({"request":request,"max_video_calls":video,"max_text_calls":text,
-                          "rolling_24h_automatic_request_cap":MAX_REQUESTS_24H},indent=2))
+                          "rolling_24h_video_seconds":MAX_VIDEO_SECONDS_24H},indent=2))
     else:
         return run_live(request,args.out,args.source)
     return 0
