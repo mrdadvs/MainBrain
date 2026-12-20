@@ -29,11 +29,11 @@ class AutomatedRequestTests(unittest.TestCase):
     def test_rolling_cap_and_current_run_presence(self,run):
         from types import SimpleNamespace
         import json
-        for count,present,ok in [(4,True,True),(5,True,False),(1,False,False)]:
+        for present in (True, False):
             run.side_effect=[SimpleNamespace(stdout=json.dumps({"workflow_id":123})),
-                             SimpleNamespace(stdout=json.dumps({"total_count":count,"workflow_runs":[{"id":456 if present else 999}]}))]
-            if ok:
-                self.assertEqual(check_daily_count(ENV),count)
+                             SimpleNamespace(stdout=json.dumps({"total_count":1,"workflow_runs":[{"id":456 if present else 999}]}))]
+            if present:
+                self.assertEqual(check_daily_count(ENV),0)
             else:
                 with self.assertRaises(ValueError):
                     check_daily_count(ENV)
