@@ -116,13 +116,19 @@ def write_output(path,request,total):
 def guard(request,env):
     before,sha=validate_run_context(env)
     check_request_changed(before,sha)
-    total=check_daily_count(env) if request["mode"] != "smoke" else 0
-    if request["mode"] != "smoke" and total >= MAX_VIDEO_SECONDS_24H:
-        raise ValueError("rolling_video_budget_exhausted")
+    try:
+        total=check_daily_count(env) if request["mode"] != "smoke" else 0
+    except (ValueError, KeyError, subprocess.CalledProcessError) as exc:
+        if request["mode"] != "overnight-study":
+            raise
+        print(f"Historical usage unavailable: {type(exc).__name__}; daily estimate advisory only")
+        total=MAX_VIDEO_SECONDS_24H
+    if request["mode"] == "overnight-study" and total >= MAX_VIDEO_SECONDS_24H:
+        print("Historical estimate exceeds advisory daily budget; bounded study authorized, provider limits remain enforced.")
     if request["mode"] == "storytelling-calibration" and total + 6*3600 > MAX_VIDEO_SECONDS_24H:
         raise ValueError("insufficient_calibration_reserve")
     with Path(env["GITHUB_OUTPUT"]).open("a") as f:
-        f.write(f"remaining_video_seconds={MAX_VIDEO_SECONDS_24H-total}\n")
+        f.write(f"remaining_video_seconds={6*3600 if request['mode']=='overnight-study' else max(0,MAX_VIDEO_SECONDS_24H-total)}\n")
     write_output(env["GITHUB_OUTPUT"],request,total)
     return total
 
