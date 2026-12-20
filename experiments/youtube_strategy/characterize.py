@@ -6,10 +6,11 @@ import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from schema import Characterization
+from pydantic import ValidationError
+from schema import Characterization, TimecodedCharacterization, TimelineValidationError, normalize, format_timecode
 
 ROOT = Path(__file__).resolve().parent
-SCHEMA_VERSION = "0.1.0"
+SCHEMA_VERSION = "0.2.0"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
 def read_manifest(path):
@@ -29,7 +30,30 @@ def read_manifest(path):
         for key in ("creator", "title", "sample_role", "source_note"):
             if not isinstance(entry[key], str):
                 raise ValueError(f"Manifest field {key} must be a string")
+        duration = entry.get("duration_seconds")
+        source = entry.get("duration_source")
+        if duration is None:
+            if source is not None:
+                raise ValueError("Duration source supplied without duration")
+        elif type(duration) is not int or duration <= 0 or not isinstance(source, str) or not source.strip():
+            raise ValueError("Verified duration requires positive integer seconds and a nonempty source")
     return entries
+
+def require_duration(entry):
+    duration = entry.get("duration_seconds")
+    source = entry.get("duration_source")
+    if type(duration) is not int or duration <= 0 or not isinstance(source, str) or not source.strip():
+        raise TimelineValidationError("verified_duration_required")
+    return duration
+
+def prompt_for(entry, prompt):
+    duration = require_duration(entry)
+    return (
+        prompt.rstrip() + "\n\n"
+        f"Independently verified video runtime: {format_timecode(duration)} ({duration} seconds). "
+        "Use absolute playback timecodes starting at 00:00 and ending no later than this runtime. "
+        "Do not output numeric seconds or infer a different duration."
+    )
 
 def request_args(entry, model, fps, prompt):
     return {
@@ -37,14 +61,14 @@ def request_args(entry, model, fps, prompt):
         "input": [
             {"type": "video", "uri": entry["url"],
              "processing": {"type": "static", "fps": fps}},
-            {"type": "text", "text": prompt}
+            {"type": "text", "text": prompt_for(entry, prompt)}
         ],
         "response_format": {"type": "text", "mime_type": "application/json",
-                            "schema": Characterization.model_json_schema()},
+                            "schema": TimecodedCharacterization.model_json_schema()},
     }
 
 def dest_for(entry, model, fps, prompt, out):
-    key = hashlib.sha256((model + "|" + str(fps) + "|" + SCHEMA_VERSION + "|" + prompt).encode()).hexdigest()[:12]
+    key = hashlib.sha256((model + "|" + str(fps) + "|" + SCHEMA_VERSION + "|" + prompt_for(entry, prompt)).encode()).hexdigest()[:12]
     return out / f'{entry["video_id"]}-{key}.json'
 
 def write_atomic(path, value):
@@ -54,18 +78,20 @@ def write_atomic(path, value):
     temp.replace(path)
 
 def analyze(client, entry, model, fps, prompt, out):
+    duration = require_duration(entry)
     path = dest_for(entry, model, fps, prompt, out)
     if path.exists():
         # Do not silently reuse corrupt existing characterizations.
         old = json.loads(path.read_text(encoding="utf-8"))
-        Characterization.model_validate(old["characterization"])
-        if old["source"]["video_id"] != entry["video_id"]:
-            raise ValueError("Stored source mismatch")
+        stored = Characterization.model_validate(old["characterization"])
+        if (old["schema_version"] != SCHEMA_VERSION or old["source"]["video_id"] != entry["video_id"]
+                or old["source"]["duration_seconds"] != duration or stored.duration_seconds != duration):
+            raise TimelineValidationError("stored_source_or_duration_mismatch")
         return "already_exists", path
     result = client.interactions.create(**request_args(entry, model, fps, prompt))
     if getattr(result, "status", "completed") not in ("completed", None):
         raise RuntimeError("Interaction did not finish successfully")
-    analysis = Characterization.model_validate_json(result.output_text)
+    analysis = normalize(TimecodedCharacterization.model_validate_json(result.output_text), duration)
     usage = getattr(result, "usage", None)
     if hasattr(usage, "model_dump"):
         usage = usage.model_dump(mode="json")
@@ -81,7 +107,9 @@ def analyze(client, entry, model, fps, prompt, out):
             "requested_visual_fps": fps,
             "audio_requested": "default audiovisual processing",
             "processing_mode": "static",
-            "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+            "timestamp_accuracy": "unverified_model_estimates",
+            "duration_validation": "range_checked_against_external_runtime",
+            "prompt_sha256": hashlib.sha256(prompt_for(entry, prompt).encode()).hexdigest(),
             "interaction_id": getattr(result, "id", None),
             "usage": usage,
         },
@@ -104,6 +132,14 @@ def main():
     if args.dry_run:
         print(json.dumps({"model": args.model, "fps": args.fps, "videos": entries}, indent=2))
         return 0
+    # Preflight the entire selected batch before sending any paid/quota-bearing requests.
+    missing = [e["video_id"] for e in entries if e.get("duration_seconds") is None]
+    if missing:
+        write_atomic(args.out.parent / "run_summary.json", [
+            {"video_id": vid, "status": "failed", "reason": "verified_duration_required"} for vid in missing
+        ])
+        print("Selected videos lack verified durations; no requests sent.", flush=True)
+        return 2
     if not os.environ.get("GEMINI_API_KEY"):
         print("GEMINI_API_KEY is not set. No request sent.")
         return 2
@@ -113,14 +149,24 @@ def main():
     for entry in entries:
         try:
             result, path = analyze(client, entry, args.model, args.fps, prompt, args.out)
-            summary.append({"video_id": entry["video_id"], "status": result, "file": path.name})
+            saved = json.loads(path.read_text(encoding="utf-8"))["characterization"]
+            summary.append({"video_id": entry["video_id"], "status": result, "file": path.name,
+                            "coverage": saved["coverage"], "duration_seconds": saved["duration_seconds"],
+                            "timestamp_accuracy": "unverified_model_estimates"})
             print(f'{entry["video_id"]}: {result}', flush=True)
         except Exception as exc:
             # Do not dump raw API errors, keys, or payloads into shared CI logs.
             code = getattr(exc, "code", None)
             summary.append({"video_id": entry["video_id"], "status": "failed",
                             "error_type": type(exc).__name__, "code": code if isinstance(code, (int, str)) and str(code).isdigit() else None})
-            print(f'{entry["video_id"]}: {type(exc).__name__}; code={summary[-1]["code"]}', flush=True)
+            if isinstance(exc, TimelineValidationError):
+                summary[-1]["reason"] = str(exc)
+            elif isinstance(exc, ValidationError):
+                # Only expose static reason codes from our validator, never model data.
+                reasons = [str(e.get("ctx", {}).get("error")) for e in exc.errors()
+                           if isinstance(e.get("ctx", {}).get("error"), TimelineValidationError)]
+                summary[-1]["reason"] = reasons[0] if reasons else "invalid_response_schema"
+            print(f'{entry["video_id"]}: {type(exc).__name__}; code={summary[-1]["code"]}; reason={summary[-1].get("reason")}', flush=True)
             # No automatic retry. Stop on authorization/quota issues to protect allowance.
             if str(code) in {"401", "403", "429"}:
                 break
