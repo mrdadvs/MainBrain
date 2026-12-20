@@ -1,0 +1,67 @@
+# Manual-only, isolated; artifacts contain counts and paraphrases, never raw transcripts.
+name: YouTube Measurement & Hook Pilot
+on:
+  workflow_dispatch:
+    inputs:
+      selection:
+        description: "Approved video ID or batch:quantitative-pilot / batch:quantitative-expansion / batch:quantitative-study01"
+        type: string
+        required: true
+        default: "batch:quantitative-pilot"
+      profile:
+        description: "Transcript counts, hook characterization, or both"
+        type: choice
+        options: [both, transcript, hook]
+        default: both
+      repeat:
+        description: "Transcript trials per video (2 checks repeatability, not accuracy)"
+        type: choice
+        options: ["2", "1"]
+        default: "2"
+permissions:
+  contents: read
+concurrency:
+  group: youtube-strategy-pilot
+  cancel-in-progress: false
+jobs:
+  measure:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    environment: YouTube Analysis
+    defaults:
+      run:
+        working-directory: experiments/youtube_strategy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Offline validation
+        run: python -m unittest discover -s tests -v
+      - name: Measure selected videos
+        id: measure
+        timeout-minutes: 45
+        continue-on-error: true
+        env:
+          GEMINI_API_KEY: ${{ secrets.MDV_GEMINI_API }}
+          SELECTION: ${{ inputs.selection }}
+          PROFILE: ${{ inputs.profile }}
+          REPEAT: ${{ inputs.repeat }}
+        run: python measurement.py --selection="$SELECTION" --profile="$PROFILE" --repeat="$REPEAT"
+      - name: Preserve derived JSON only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtube-measurement-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            experiments/youtube_strategy/data/measurement/transcript/*.json
+            experiments/youtube_strategy/data/measurement/hook/*.json
+            experiments/youtube_strategy/data/measurement/run_summary.json
+            experiments/youtube_strategy/data/measurement/repeatability.json
+          if-no-files-found: warn
+      - name: Report failed analysis
+        if: steps.measure.outcome == 'failure'
+        run: exit 1
