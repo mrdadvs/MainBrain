@@ -24,6 +24,8 @@ from quantitative_schema import window_grid, rate
 from schema import format_timecode
 
 VERSION = "measurement-0.2.0"
+START_ONLY_VERSION = "measurement-0.2.1"
+RETEST_IDS = ("vsTTXYxydOE", "_7vPNcnYWQ4", "FycDx69px8U")
 MAX_WINDOW_WPM = 350
 MIN_SHORT_WINDOW_WORD_ALLOWANCE = 12
 REPEAT_TOTAL_PCT = 5.0
@@ -37,6 +39,25 @@ class SourceCue(StrictModel):
 class CueResponse(StrictModel):
     transcript_status: Literal["complete_as_provided","partial","unavailable"]
     cues: list[SourceCue]
+
+class SourceStartCue(StrictModel):
+    start_timecode: str = Field(min_length=1,max_length=30)
+    text: str = Field(min_length=1,max_length=16000)
+
+class StartCueResponse(StrictModel):
+    transcript_status: Literal["complete_as_provided","partial","unavailable"]
+    cues: list[SourceStartCue]
+
+def normalize_start_cues(response,duration):
+    """Do not infer ends: all words go in their source cue's start bin."""
+    expanded=CueResponse(
+        transcript_status=response.transcript_status,
+        cues=[SourceCue(start_timecode=c.start_timecode,end_timecode=None,text=c.text)
+              for c in response.cues],
+    )
+    result=normalize_cues(expanded,duration)
+    result["timing_basis"]="source_cue_start_only; no ends inferred; model-returned times; zero allocated words does not establish silence"
+    return result
 
 class ClockHookEvent(StrictModel):
     kind: EventType
@@ -206,7 +227,7 @@ def normalize_clock_hook(response,duration):
             "observed_open_question_events_first_minute":sum(e["kind"]=="open_question" and e["second"]<60 for e in valid),
             "hook_effectiveness":"not_measured_without_audience_retention"}
 
-def request_args(entry,profile,model):
+def request_args(entry,profile,model,start_only=False):
     require_duration(entry)
     if profile=="transcript":
         # Intentionally omit the externally supplied runtime and any bin grid: collect
@@ -221,7 +242,19 @@ def request_args(entry,profile,model):
                 "cues with original timestamps, mark partial or unavailable honestly. If there is no timestamped "
                 "transcript input, return unavailable and no cues. Return complete_as_provided only if you copied "
                 "all available spoken cues with original timing; if interrupted or incomplete, mark partial.")
-        schema=CueResponse
+        if start_only:
+            prompt=("Read only the supplied timestamped transcript layer. Copy each original timestamped spoken "
+                    "cue separately, in chronological order, using its original START timestamp label and associated "
+                    "spoken text. Do not return an end timestamp, combine or split cues, infer intervals, force a duration, "
+                    "invent timestamps, redistribute words, summarize, rewrite, translate or count. Preserve fillers if "
+                    "present; exclude song lyrics and non-speech-only cues. Use exact source start labels (MM:SS, HH:MM:SS, "
+                    "fractional clocks or explicit seconds). Do not include duplicated rolling caption text; if original "
+                    "independent cues cannot be copied, mark partial or unavailable. Never invent content. If no timestamped "
+                    "transcript is available, return unavailable and no cues. Mark complete_as_provided only when all "
+                    "available spoken cues were copied with original start timestamps.")
+            schema=StartCueResponse
+        else:
+            schema=CueResponse
         req={"model":model,"store":False,
              "input":[{"type":"video","uri":entry["url"],"processing":{"type":"static","content_layers":["transcript"]}},
                       {"type":"text","text":prompt}]}
@@ -234,21 +267,25 @@ def request_args(entry,profile,model):
     req["response_format"]={"type":"text","mime_type":"application/json","schema":schema.model_json_schema()}
     return req,schema
 
-def analyze(client,entry,profile,model,trial,out):
-    req,schema=request_args(entry,profile,model)
+def analyze(client,entry,profile,model,trial,out,start_only=False):
+    req,schema=request_args(entry,profile,model,start_only)
     result=client.interactions.create(**req)
     if getattr(result,"status","completed") not in ("completed",None):
         raise MeasurementError("interaction_incomplete")
     response=schema.model_validate_json(result.output_text)
-    metrics=normalize_cues(response,require_duration(entry)) if profile=="transcript" else normalize_clock_hook(response,require_duration(entry))
+    if profile=="transcript":
+        metrics=(normalize_start_cues if start_only else normalize_cues)(response,require_duration(entry))
+    else:
+        metrics=normalize_clock_hook(response,require_duration(entry))
     usage=getattr(result,"usage",None)
     if hasattr(usage,"model_dump"):
         usage=usage.model_dump(mode="json")
     elif not isinstance(usage,dict):
         usage=None
-    record={"schema_version":VERSION,"source":entry,"profile":profile,
+    record={"schema_version":START_ONLY_VERSION if start_only and profile=="transcript" else VERSION,"source":entry,"profile":profile,
             "provenance":{"created_utc":datetime.now(timezone.utc).isoformat(),"model":model,
                           "requested_processing":req["input"][0]["processing"],"store_requested":False,
+                          "cue_timing_mode":"start_only" if start_only and profile=="transcript" else "default",
                           "prompt_sha256":hashlib.sha256(req["input"][1]["text"].encode()).hexdigest(),
                           "usage":usage,"trial":trial},
             "method":"count_model_returned_cue_text_not_verified_speech" if profile=="transcript" else "model_hook_characterization_not_retention",
@@ -257,7 +294,7 @@ def analyze(client,entry,profile,model,trial,out):
     write_atomic(path,record)
     return metrics,path
 
-def run_batch(client,entries,profile,repeat,model,out):
+def run_batch(client,entries,profile,repeat,model,out,start_only=False):
     queue=queue_for(entries,profile,repeat)
     summary=[{"video_id":e["video_id"],"profile":p,"trial":t,"status":"pending"} for e,p,t in queue]
     sp=out/"run_summary.json"; trials={}
@@ -266,7 +303,7 @@ def run_batch(client,entries,profile,repeat,model,out):
         row=summary[i]
         print(f"[{i+1}/{len(queue)}] {e['video_id']} {p} trial {t}",flush=True)
         try:
-            m,path=analyze(client,e,p,model,t,out)
+            m,path=analyze(client,e,p,model,t,out,start_only)
             row.update(status="saved",file=str(path.relative_to(out)))
             if p=="transcript":
                 row.update(quality_screen=m["quality_screen"],quality_flags=m["quality_flags"],
@@ -296,6 +333,11 @@ def run_batch(client,entries,profile,repeat,model,out):
     ok=ok and all(r["screen"]=="pass_repeatability_only" for r in comparisons.values())
     return 0 if ok else 1
 
+def select_measurement_entries(entries, selection):
+    if selection=="batch:cue-retest":
+        return [select_quantitative(entries,vid)[0] for vid in RETEST_IDS]
+    return select_quantitative(entries,selection)
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--manifest",type=Path,default=ROOT/"pilot_manifest.json")
@@ -304,9 +346,10 @@ def main():
     p.add_argument("--profile",choices=["both","transcript","hook"],default="both")
     p.add_argument("--repeat",type=int,choices=[1,2],default=2)
     p.add_argument("--model",default=DEFAULT_MODEL)
+    p.add_argument("--start-only",action="store_true",help="Request source cue start times only; never infer ends")
     p.add_argument("--dry-run",action="store_true")
     args=p.parse_args()
-    entries=select_quantitative(read_manifest(args.manifest),args.selection.strip())
+    entries=select_measurement_entries(read_manifest(args.manifest),args.selection.strip())
     issue=preflight(entries)
     if issue:
         p.error(issue)
@@ -314,13 +357,15 @@ def main():
     if source_seconds(queue)>MAX_SOURCE_SECONDS:
         p.error("request_video_duration_cap_exceeded")
     if args.dry_run:
-        print(json.dumps({"requests":len(queue),"source_seconds":source_seconds(queue),
+        print(json.dumps({"requests":len(queue),"source_seconds":source_seconds(queue),"start_only":args.start_only,
                           "queue":[[e["video_id"],pr,t] for e,pr,t in queue]},indent=2))
         return 0
+    if args.start_only and args.out==ROOT/"data"/"measurement_cues":
+        args.out=ROOT/"data"/"measurement_starts"
     if not os.environ.get("GEMINI_API_KEY"):
         p.error("GEMINI_API_KEY is not set")
     from google import genai
-    return run_batch(genai.Client(api_key=os.environ["GEMINI_API_KEY"]),entries,args.profile,args.repeat,args.model,args.out)
+    return run_batch(genai.Client(api_key=os.environ["GEMINI_API_KEY"]),entries,args.profile,args.repeat,args.model,args.out,args.start_only)
 
 if __name__=="__main__":
     raise SystemExit(main())
