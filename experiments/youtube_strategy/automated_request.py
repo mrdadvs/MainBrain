@@ -98,7 +98,7 @@ def check_daily_count(env):
 
 def write_output(path,request,total):
     video,text=MODES[request["mode"]]
-    fields={"mode":request["mode"],"request_id":request["request_id"],"recent_request_count":total,
+    fields={"mode":request["mode"],"request_id":request["request_id"],"recent_video_seconds":total,
             "video_calls":video,"text_calls":text}
     with Path(path).open("a",encoding="utf-8") as f:
         for key,value in fields.items():
@@ -111,6 +111,8 @@ def guard(request,env):
     total=check_daily_count(env) if request["mode"] != "smoke" else 0
     if request["mode"] != "smoke" and total >= MAX_VIDEO_SECONDS_24H:
         raise ValueError("rolling_video_budget_exhausted")
+    if request["mode"] == "storytelling-calibration" and total + 6*3600 > MAX_VIDEO_SECONDS_24H:
+        raise ValueError("insufficient_calibration_reserve")
     with Path(env["GITHUB_OUTPUT"]).open("a") as f:
         f.write(f"remaining_video_seconds={MAX_VIDEO_SECONDS_24H-total}\n")
     write_output(env["GITHUB_OUTPUT"],request,total)
