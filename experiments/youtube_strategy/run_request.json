@@ -1,1 +1,5 @@
-{"version":1,"request_id":"smoke-0001","mode":"smoke"}
+{
+  "version": 1,
+  "request_id": "overnight-20261219-01",
+  "mode": "overnight-study"
+}
