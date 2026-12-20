@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from storytelling_v2 import (Story, IDS, ROOT, select, normalize, agreement,
-                             match_kind, request_args, run_batch)
+                             match_kind, request_args, run_batch, wire_schema, failure_info)
 from characterize import read_manifest
 
 
@@ -127,6 +127,36 @@ class StoryTests(unittest.TestCase):
             self.assertEqual(len(list((out/"records").glob("*.json"))),6)
             self.assertTrue((out/"repeatability.json").exists())
             self.assertNotIn("output_text",(out/"records"/f"{IDS[0]}-trial-1.json").read_text())
+
+    def test_wire_schema_reduced_but_local_validation_strict(self):
+        import json
+        from pydantic import ValidationError
+        wire = wire_schema()
+        text = json.dumps(wire)
+        for removed in ("maxItems","maxLength","minLength","$ref","$defs","enum","anyOf"):
+            self.assertNotIn('"'+removed+'"',text)
+        self.assertEqual(wire["properties"]["beats"]["items"]["properties"]["end"]["type"],["string","null"])
+        d = example()
+        d["beats"][0]["kind"] = "made_up"
+        with self.assertRaises(ValidationError):
+            Story.model_validate(d)
+
+    def test_bad_request_stops_after_canary(self):
+        class BadRequestError(Exception):
+            pass
+        calls = []
+        def create(**kw):
+            calls.append(kw)
+            raise BadRequestError("schema complexity. private details must not be saved.")
+        client = SimpleNamespace(interactions=SimpleNamespace(create=create))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            self.assertEqual(run_batch(client,select(read_manifest(ROOT/"pilot_manifest.json")),out),1)
+            self.assertEqual(len(calls),1)
+            data=(out/"run_summary.json").read_text()
+            self.assertIn("provider_schema_or_grammar_rejection",data)
+            self.assertNotIn("private details",data)
+            self.assertEqual(data.count('"skipped"'),5)
 
     def test_quota_stops(self):
         class Quota(Exception):

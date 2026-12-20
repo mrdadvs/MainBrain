@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+from typing import get_args
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,7 +16,7 @@ from measurement import MeasurementError
 from measurement_cues import timecode_ms
 from schema import format_timecode
 
-VERSION = "storytelling-2.0.0"
+VERSION = "storytelling-2.0.1"
 IDS = ("FDYqlQKaD1w", "csOMw_kf1Wo", "myO8fxhDRW0")
 TRIALS = 2
 TOLERANCE_MS = 15000
@@ -127,17 +128,54 @@ def select(entries):
     return chosen
 
 
+def wire_schema():
+    """Keep server grammar permissive; enforce all constraints in Story locally.
+
+    Large bounded arrays combined with many enum alternatives can explode the
+    constrained decoder's state count. Flatten references, remove bounds and enum
+    constraints only from the wire schema, and put allowed labels in the prompt.
+    """
+    full = Story.model_json_schema()
+    defs = full.get("$defs", {})
+    def simplify(node):
+        if "$ref" in node:
+            return simplify(defs[node["$ref"].split("/")[-1]])
+        out = {}
+        for key in ("type", "required"):
+            if key in node:
+                out[key] = node[key]
+        if "properties" in node:
+            out["properties"] = {k: simplify(v) for k,v in node["properties"].items()}
+        if "items" in node:
+            out["items"] = simplify(node["items"])
+        if "anyOf" in node:
+            # Only nullable strings in this schema; use the compact nullable type.
+            types = [x.get("type") for x in node["anyOf"]]
+            if set(types) != {"string", "null"}:
+                raise ValueError("unexpected_schema_union")
+            out["type"] = ["string","null"]
+        return out
+    return simplify(full)
+
 def request_args(entry):
     duration = require_duration(entry)
     prompt = (PROMPT + f"\nExternal playback duration: {format_timecode(duration)} "
-              f"({duration} seconds). All timestamps must fall within this clock.")
+              f"({duration} seconds). All timestamps must fall within this clock."
+              f"\nAllowed arc kinds: {', '.join(get_args(ArcKind))}."
+              f"\nAllowed beat kinds: {', '.join(get_args(Kind))}."
+              "\nScope: complete_estimated, partial_estimated, unavailable. "
+              "Basis: explicit_spoken, audible_nonverbal, inferred_from_context. "
+              "Confidence: low, medium, high. Cycle status: resolved, partial, unresolved, uncertain. "
+              "Return every required key; null for unknown premise notes or optional timestamps/cycle links. "
+              "Limit premise notes to 280 characters, arc purpose to 200, evidence to 220, "
+              "cycle challenge to 160 and ID to 30. Max 40 arcs, 150 beats, 40 cycles.")
     return {
         "model": DEFAULT_MODEL, "store": False,
         "input": [{"type": "video", "uri": entry["url"],
                    "processing": {"type": "static", "content_layers": ["audio", "transcript"]}},
                   {"type": "text", "text": prompt}],
         "response_format": {"type": "text", "mime_type": "application/json",
-                            "schema": Story.model_json_schema()},
+                            "schema": wire_schema()},
     }
 
 
@@ -353,6 +391,33 @@ def analyze(client, entry, trial, out):
     return normalized, path
 
 
+def failure_info(exc):
+    """Classify provider errors without logging the provider's raw response or message."""
+    code = getattr(exc, "code", None)
+    if not str(code).isdigit():
+        code = getattr(exc, "status_code", None)
+    if not str(code).isdigit():
+        code = {"BadRequestError":400, "UnauthorizedError":401, "PermissionDeniedError":403,
+                "RateLimitError":429}.get(type(exc).__name__)
+    code = str(code) if str(code).isdigit() else None
+    # Only fixed labels are returned, never the content of the exception.
+    message = str(exc).lower()
+    reason = None
+    if isinstance(exc, ValidationError):
+        reason = "invalid_response_schema"
+    elif isinstance(exc, MeasurementError):
+        reason = str(exc)
+    elif code == "400":
+        if any(x in message for x in ("schema", "grammar", "state machine", "complexity")):
+            reason = "provider_schema_or_grammar_rejection"
+        elif any(x in message for x in ("content_layers", "content layers", "video processing")):
+            reason = "provider_content_layer_rejection"
+        elif "store" in message or "stateless" in message:
+            reason = "provider_storage_or_state_rejection"
+        else:
+            reason = "provider_bad_request_unspecified"
+    return code, reason
+
 def run_batch(client, entries, out):
     queue = [(e,t) for t in range(1,TRIALS+1) for e in entries]
     summary = [{"video_id": e["video_id"], "trial": t, "status": "pending"} for e,t in queue]
@@ -368,16 +433,15 @@ def run_batch(client, entries, out):
             row.update(status="saved", file=str(path.relative_to(out)),
                        scope_observed=story["scope_observed"], quality_flags=story["quality_flags"])
         except Exception as exc:
-            code = getattr(exc, "code", None)
-            row.update(status="failed", error_type=type(exc).__name__, code=str(code) if str(code).isdigit() else None)
-            if isinstance(exc, ValidationError):
-                row["reason"] = "invalid_response_schema"
-            elif isinstance(exc, MeasurementError):
-                row["reason"] = str(exc)
-            print(f"Request failed: {row['error_type']} code={row['code']}", flush=True)
-            if str(code) in {"401","403","429"}:
+            code, reason = failure_info(exc)
+            row.update(status="failed", error_type=type(exc).__name__, code=code, reason=reason)
+            print(f"Request failed: {row['error_type']} code={code} reason={reason}", flush=True)
+            if code in {"400","401","403","429"} or (i == 0):
+                stop = ("provider_bad_request_stop" if code == "400" else
+                        "authorization_or_quota_stop" if code in {"401","403","429"} else
+                        "first_request_validation_or_execution_stop")
                 for remaining in summary[i+1:]:
-                    remaining.update(status="skipped", reason="authorization_or_quota_stop")
+                    remaining.update(status="skipped", reason=stop)
                 write_atomic(summaries, summary)
                 break
         write_atomic(summaries, summary)

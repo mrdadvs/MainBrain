@@ -21,12 +21,24 @@ Run locally without any API key with `python storytelling_v2.py --dry-run`.
 The real run uses the existing configured Gemini model, canonical YouTube URLs, and
 requests audio + transcript only, no frames. Each trial is a fresh interaction with
 store=false requested; no conversation state or previous trial is passed. This is not
-a promise about provider-side caching, policies or input fidelity. An auth/quota error
-stops the batch. Results are Actions artifacts (not automatic commits to the repository).
+a promise about provider-side caching, policies or input fidelity. An auth/quota or bad-request error stops the batch. The first request is a canary:
+if it fails for any reason, the remaining five are skipped. Provider error messages
+are classified into fixed, safe diagnostic categories, never logged raw. Results are Actions artifacts (not automatic commits to the repository).
 Workflow secrets are passed only to the analysis step, with read-only repository
 permissions. No raw media or full transcript is intentionally saved. Evidence is requested
 as short paraphrases and limited by schema; a model could still produce inadvertent quotes.
 Review derived outputs before adding them to a durable/public database.
+
+## V2.0.1 transport repair
+
+The initial live V2 run returned six provider BadRequestError responses and no records.
+Exact cause was not retained. Gemini documents rejection of over-complex constrained
+output schemas; the bounded arrays and numerous enum alternatives are a plausible
+cause, not a confirmed diagnosis. The wire schema now has just structural types and
+required keys; full label, length, and count constraints remain enforced strictly by
+local Pydantic validation and requested in the prompt. A successful first request
+continues as trial 1, so the total budget remains six. No changes to the source videos,
+metrics, model, secret or repeatability thresholds.
 
 ## What is measured
 
