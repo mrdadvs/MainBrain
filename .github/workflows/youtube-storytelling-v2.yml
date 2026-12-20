@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: youtube-strategy-pilot
   cancel-in-progress: false
@@ -11,7 +12,7 @@ jobs:
   storytelling:
     if: github.ref_type == 'branch' && github.ref_name == 'youtube-strategy-dev'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     environment: YouTube Analysis
     defaults:
       run:
@@ -23,26 +24,33 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
-      - name: Offline validation
+      - name: Restore six approved V3 timeline records
+        uses: actions/download-artifact@v4
+        with:
+          name: youtube-storytelling-v3-50577386602-1
+          run-id: "50577386602"
+          github-token: ${{ github.token }}
+          path: experiments/youtube_strategy/data/source_storytelling_v3
+      - name: Offline validation and source hash checks
         run: |
           python -m unittest discover -s tests -v
-          python storytelling_v3.py --dry-run
-      - name: Extract audio anchors and classify text
+          python storytelling_reclassify.py --input data/source_storytelling_v3 --dry-run
+      - name: Reclassify six saved timelines (text only)
         id: study
-        timeout-minutes: 35
+        timeout-minutes: 15
         continue-on-error: true
         env:
           GEMINI_API_KEY: ${{ secrets.MDV_GEMINI_API }}
-        run: python storytelling_v3.py
+        run: python storytelling_reclassify.py --input data/source_storytelling_v3
       - name: Preserve derived JSON only
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: youtube-storytelling-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          name: youtube-storytelling-v3-reclassify-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            experiments/youtube_strategy/data/storytelling_v3/records/*.json
-            experiments/youtube_strategy/data/storytelling_v3/run_summary.json
-            experiments/youtube_strategy/data/storytelling_v3/repeatability.json
+            experiments/youtube_strategy/data/storytelling_v3_reclassify/records/*.json
+            experiments/youtube_strategy/data/storytelling_v3_reclassify/run_summary.json
+            experiments/youtube_strategy/data/storytelling_v3_reclassify/repeatability.json
           if-no-files-found: warn
       - name: Report failed or non-passing calibration
         if: steps.study.outcome == 'failure'
