@@ -50,17 +50,17 @@ jobs:
           SELECTION: ${{ inputs.selection }}
           PROFILE: ${{ inputs.profile }}
           REPEAT: ${{ inputs.repeat }}
-        run: python measurement.py --selection="$SELECTION" --profile="$PROFILE" --repeat="$REPEAT"
+        run: python measurement_cues.py --selection="$SELECTION" --profile="$PROFILE" --repeat="$REPEAT"
       - name: Preserve derived JSON only
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: youtube-measurement-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            experiments/youtube_strategy/data/measurement/transcript/*.json
-            experiments/youtube_strategy/data/measurement/hook/*.json
-            experiments/youtube_strategy/data/measurement/run_summary.json
-            experiments/youtube_strategy/data/measurement/repeatability.json
+            experiments/youtube_strategy/data/measurement_cues/transcript/*.json
+            experiments/youtube_strategy/data/measurement_cues/hook/*.json
+            experiments/youtube_strategy/data/measurement_cues/run_summary.json
+            experiments/youtube_strategy/data/measurement_cues/repeatability.json
           if-no-files-found: warn
       - name: Report failed analysis
         if: steps.measure.outcome == 'failure'
