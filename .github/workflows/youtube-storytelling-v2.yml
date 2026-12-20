@@ -1,3 +1,4 @@
+# Development-branch implementation of the registered manual workflow.
 name: YouTube Storytelling V2 Pilot
 on:
   workflow_dispatch:
@@ -8,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   storytelling:
-    if: github.ref_name == github.event.repository.default_branch
+    if: github.ref_type == 'branch' && github.ref_name == 'youtube-strategy-dev'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: YouTube Analysis
@@ -25,23 +26,23 @@ jobs:
       - name: Offline validation
         run: |
           python -m unittest discover -s tests -v
-          python storytelling_v2.py --dry-run
-      - name: Analyze three videos twice
+          python storytelling_v3.py --dry-run
+      - name: Extract audio anchors and classify text
         id: study
         timeout-minutes: 35
         continue-on-error: true
         env:
           GEMINI_API_KEY: ${{ secrets.MDV_GEMINI_API }}
-        run: python storytelling_v2.py
+        run: python storytelling_v3.py
       - name: Preserve derived JSON only
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: youtube-storytelling-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          name: youtube-storytelling-v3-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            experiments/youtube_strategy/data/storytelling_v2/records/*.json
-            experiments/youtube_strategy/data/storytelling_v2/run_summary.json
-            experiments/youtube_strategy/data/storytelling_v2/repeatability.json
+            experiments/youtube_strategy/data/storytelling_v3/records/*.json
+            experiments/youtube_strategy/data/storytelling_v3/run_summary.json
+            experiments/youtube_strategy/data/storytelling_v3/repeatability.json
           if-no-files-found: warn
       - name: Report failed or non-passing calibration
         if: steps.study.outcome == 'failure'
