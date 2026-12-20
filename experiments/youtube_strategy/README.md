@@ -14,7 +14,7 @@ A self-contained experiment for the MDV repository. It uses the public-video URL
 - First review existing MDV workflows so adding this experiment cannot trigger unintended production work. Keep this on a separate branch initially.
 - Review the manually triggered workflow at `.github/workflows/youtube-strategy-pilot.yml`. It is on the pilot branch only at first. The workflow must be present on the default branch for normal workflow_dispatch availability; do not merge without reviewing all existing CI/deployment triggers. The default branch remains unchanged until an explicit merge.
 - Create a GitHub Actions environment called `YouTube Analysis`, restrict it to approved branch(es), and add MDV_GEMINI_API as an **environment** secret (the workflow maps it to the runtime variable GEMINI_API_KEY). If required reviewers are enabled, approve the run explicitly. Avoid broad repo secrets for a shared production repository.
-- Open Actions > YouTube Strategy Pilot > Run workflow. The current default video_id is myO8fxhDRW0 (Stuff Made Here, Moving hoop won't let you miss); leave limit=1 and fps=1 for the comparable single-video run. To rerun MrDadVs set video_id=FDYqlQKaD1w; to select another approved manifest entry substitute its exact ID. Blank video_id enables the original batch-by-order behavior. Limit=3 is blocked until all selected runtimes have been verified and entered. No schedule or push trigger is included.
+- Open Actions > YouTube Strategy Pilot > Run workflow. The current default selection is `batch:mdv-smh-early-01` (six new videos; 99:30 of source video); leave fps=1. To rerun a single approved video, set selection to its exact ID, for example FDYqlQKaD1w. Future named batches are defined by matching study_batch values in the manifest. Only approved manifest entries can run. The legacy --limit and --video-id CLI flags remain available. No schedule or push trigger is included.
 - The workflow has read-only repository permissions. It uploads validated JSON and a run summary as an artifact. After inspecting, commit the result files to a dedicated research branch; no automatic writes to the MDV repository.
 - Confirm available GitHub Actions minutes and Gemini model quotas first. The free-tier API limit is not a guarantee of throughput. No model fallback or paid upgrade is attempted.
 
@@ -26,6 +26,14 @@ A self-contained experiment for the MDV repository. It uses the public-video URL
 MainBrain is a public repository: branches, commits, CI logs, and artifacts may be visible to others with repository read access. The pilot uses public video URLs only; do not add private analytics, unpublished footage, credentials, or private business research. Use private storage or a separate private repository for results that should not be public.
 
 The JSON files are the reusable database. Join separate verified performance snapshots later, matching the video ID, upload age and content type; do not infer that storytelling caused view differences. Do not aggregate YouTube API Data in violation of API policies. Use authorized metadata sources and honor their storage/usage rules.
+
+## Named study batch: MDV vs. early Stuff Made Here
+
+The first expanded group adds 2 MrDadVs titles and 4 Stuff Made Here titles (6 new requests, 99:30 source runtime at 1 FPS). Earlier valid chalk and Moving Hoop artifacts can be reviewed alongside these six; no need to pay quota for those two again. Keep exactly the v0.2 analysis prompt, model, schema and visual sampling rate to compare methodology.
+
+A selected group must have verified runtime metadata for every entry, and is capped at 12 videos and 3 hours of source footage per invocation. These are local safeguards, not a guarantee of Gemini allowance; the workflow still stops on authorization and quota errors. Processing is sequential; the run summary is checkpointed after each item, and results that pass validation are retained even if other items fail. The characterization step has a separate 40-minute timeout so GitHub can attempt artifact upload before the 50-minute job timeout. A batch with any failed or skipped item reports failure while preserving partial success.
+
+`python characterize.py --selection=batch:mdv-smh-early-01 --dry-run` lists the complete selection and total runtime without using Gemini.
 
 ## Calibration
 
