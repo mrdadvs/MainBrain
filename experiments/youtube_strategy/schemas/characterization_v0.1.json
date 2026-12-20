@@ -1,0 +1,203 @@
+{
+  "$defs": {
+    "Beat": {
+      "properties": {
+        "start_seconds": {
+          "minimum": 0,
+          "title": "Start Seconds",
+          "type": "number"
+        },
+        "end_seconds": {
+          "exclusiveMinimum": 0,
+          "title": "End Seconds",
+          "type": "number"
+        },
+        "kind": {
+          "enum": [
+            "hook",
+            "setup",
+            "problem",
+            "plan",
+            "exploration",
+            "explanation",
+            "build",
+            "test",
+            "setback",
+            "revision",
+            "payoff",
+            "reflection",
+            "promotion",
+            "other",
+            "unknown"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "description": {
+          "description": "Concise original paraphrase of what changes in the story",
+          "title": "Description",
+          "type": "string"
+        },
+        "visual_evidence": {
+          "description": "Observable visuals, or unknown",
+          "title": "Visual Evidence",
+          "type": "string"
+        },
+        "audio_evidence": {
+          "description": "Observable audio, or unknown; no transcript reproduction",
+          "title": "Audio Evidence",
+          "type": "string"
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "title": "Confidence",
+          "type": "string"
+        }
+      },
+      "required": [
+        "start_seconds",
+        "end_seconds",
+        "kind",
+        "description",
+        "visual_evidence",
+        "audio_evidence",
+        "confidence"
+      ],
+      "title": "Beat",
+      "type": "object"
+    },
+    "Event": {
+      "properties": {
+        "seconds": {
+          "minimum": 0,
+          "title": "Seconds",
+          "type": "number"
+        },
+        "kind": {
+          "enum": [
+            "promise",
+            "question",
+            "answer",
+            "setback",
+            "reveal",
+            "humor",
+            "music_change",
+            "silence",
+            "cta",
+            "sponsor",
+            "other"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "title": "Confidence",
+          "type": "string"
+        }
+      },
+      "required": [
+        "seconds",
+        "kind",
+        "description",
+        "confidence"
+      ],
+      "title": "Event",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "duration_estimate_seconds": {
+      "description": "Estimated video duration; not independently verified",
+      "exclusiveMinimum": 0,
+      "title": "Duration Estimate Seconds",
+      "type": "number"
+    },
+    "coverage": {
+      "enum": [
+        "complete_estimated",
+        "partial",
+        "uncertain"
+      ],
+      "title": "Coverage",
+      "type": "string"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    },
+    "initial_promise": {
+      "title": "Initial Promise",
+      "type": "string"
+    },
+    "hook_assessment": {
+      "title": "Hook Assessment",
+      "type": "string"
+    },
+    "payoff_assessment": {
+      "title": "Payoff Assessment",
+      "type": "string"
+    },
+    "technical_explanation_style": {
+      "title": "Technical Explanation Style",
+      "type": "string"
+    },
+    "editing_observations": {
+      "title": "Editing Observations",
+      "type": "string"
+    },
+    "audio_observations": {
+      "title": "Audio Observations",
+      "type": "string"
+    },
+    "narrative_beats": {
+      "items": {
+        "$ref": "#/$defs/Beat"
+      },
+      "title": "Narrative Beats",
+      "type": "array"
+    },
+    "notable_events": {
+      "items": {
+        "$ref": "#/$defs/Event"
+      },
+      "title": "Notable Events",
+      "type": "array"
+    },
+    "limitations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Limitations",
+      "type": "array"
+    }
+  },
+  "required": [
+    "duration_estimate_seconds",
+    "coverage",
+    "summary",
+    "initial_promise",
+    "hook_assessment",
+    "payoff_assessment",
+    "technical_explanation_style",
+    "editing_observations",
+    "audio_observations",
+    "narrative_beats",
+    "notable_events",
+    "limitations"
+  ],
+  "title": "Characterization",
+  "type": "object"
+}
