@@ -1,0 +1,29 @@
+name: YouTube Intro Evidence
+on:
+  push:
+    branches: [youtube-strategy-dev]
+    paths: [.github/workflows/youtube-intro-evidence.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: youtube-auto-analysis-50660847634
+          run-id: '50660847634'
+          github-token: ${{ github.token }}
+          path: saved-study
+      - name: Print saved opening evidence
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          s=json.loads(Path('saved-study/study_summary.json').read_text())
+          for v in s['per_video']:
+              if v['source']['creator'] not in ('MrDadVs','Stuff Made Here'): continue
+              d=v.get('data') or {}
+              print(json.dumps(dict(source=v['source'],status=v['status'],opening=d.get('opening'),premise=d.get('premise'),markers=[m for m in d.get('markers',[]) if m['start_ms']<=180000],timeline=[t for t in d.get('timeline',[]) if t['start_ms']<=180000]),ensure_ascii=False))
+          PY
